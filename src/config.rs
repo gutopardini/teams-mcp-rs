@@ -12,7 +12,7 @@ pub struct Config {
     pub language: String,
     #[serde(default)]
     pub backend: Backend,
-    /// `read_only` denies reply tools. `assisted` can publish only after the MCP client confirms.
+    /// `read_only` denies reply tools. `assisted` posts to allowlisted chats and channels.
     #[serde(default)]
     pub interaction: Interaction,
     pub identity: Identity,

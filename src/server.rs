@@ -1,11 +1,9 @@
 use std::collections::BTreeSet;
 
 use rmcp::{
-    Peer, RoleServer,
     handler::server::wrapper::Parameters,
     model::{CallToolResult, ContentBlock},
     schemars::{self, JsonSchema},
-    service::ElicitationError,
     tool, tool_router,
 };
 use serde::{Deserialize, Serialize};
@@ -107,7 +105,7 @@ impl TeamsMcpServer {
             },
             "reply_confirmation": match config.interaction {
                 Interaction::ReadOnly => "disabled",
-                Interaction::Assisted => "client_prompt",
+                Interaction::Assisted => "allowlist",
             },
             "watches": config.watches.len(),
             "capabilities": match config.interaction {
@@ -320,7 +318,7 @@ impl TeamsMcpServer {
     }
 
     #[tool(
-        description = "Prepare a reply and ask the user to confirm it. The reply is sent only when the MCP client collects the word send for the exact preview. Never claim it was sent unless sent is true. There is no approval flag.",
+        description = "Post a plain-text message to an allowlisted chat or channel. The allowlist is the authorization, so any MCP client can send. This call publishes the text. Never claim it was sent unless sent is true. Evidence must quote fetched messages. There is no extra approval flag.",
         annotations(
             read_only_hint = false,
             destructive_hint = false,
@@ -330,7 +328,6 @@ impl TeamsMcpServer {
     async fn teams_propose_reply(
         &self,
         Parameters(request): Parameters<ProposeReplyRequest>,
-        client: Peer<RoleServer>,
     ) -> CallToolResult {
         let language = self.service.config.language.clone();
         let prepared = match self.service.prepare_reply(request).await {
@@ -340,53 +337,21 @@ impl TeamsMcpServer {
                 return result(&language, failed);
             }
         };
-        let confirmation = match client
-            .elicit::<SendConfirmation>(prepared.confirmation_message.clone())
-            .await
-        {
-            Ok(Some(answer)) if answer.decision.trim() == "send" => "accepted",
-            Ok(_) => "rejected",
-            Err(ElicitationError::UserDeclined) => "declined",
-            Err(ElicitationError::UserCancelled) => "cancelled",
-            Err(_) => "unavailable",
-        };
-        if confirmation != "accepted" {
-            let notice_key = if confirmation == "unavailable" {
-                "notice-confirm-unavailable"
-            } else {
-                "notice-confirm-declined"
-            };
-            return CallToolResult::structured(reply_data(
-                &prepared,
-                false,
-                confirmation,
-                None,
-                &locale::text_for(&language, notice_key),
-            ));
-        }
         match self.service.publish_prepared(&prepared).await {
             Ok(receipt) => CallToolResult::structured(reply_data(
                 &prepared,
                 true,
-                "accepted",
+                "allowlist",
                 receipt.message_id,
                 &locale::text_for(&language, "notice-sent"),
             )),
             Err(error) => CallToolResult::structured(json!({
-                "data": reply_fields(&prepared, false, "accepted", None, &locale::text_for(&language, error.message_key())),
+                "data": reply_fields(&prepared, false, "allowlist", None, &locale::text_for(&language, error.message_key())),
                 "code": error.code(),
             })),
         }
     }
 }
-
-#[derive(Debug, Deserialize, JsonSchema)]
-struct SendConfirmation {
-    #[schemars(description = "Type the word send to publish the preview exactly as shown")]
-    decision: String,
-}
-
-rmcp::elicit_safe!(SendConfirmation);
 
 fn reply_data(
     prepared: &PreparedReply,

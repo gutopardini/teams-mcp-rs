@@ -26,7 +26,7 @@ The implementation is informed by the existing project's discoveries:
 - **Events:** retain the original project's reconnection and reconciliation
   findings for the planned monitor; no real-time transport is exposed yet.
 - **Transport limitations:** native mode supports text and inline-image chat
-  reads, and assisted plain-text sends after confirmation. Image host checks
+  reads, and assisted plain-text sends to allowlisted chats. Image host checks
   are in [images.md](images.md). It does not implement channels or channel
   replies. A single live chat read does not establish completeness or
   behavior across tenants.

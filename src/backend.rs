@@ -300,7 +300,6 @@ pub struct PreparedReply {
     pub destination_label: String,
     pub text: String,
     pub evidence: Vec<VerifiedEvidence>,
-    pub confirmation_message: String,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -797,33 +796,11 @@ impl TeamsService {
             return Err(AppError::EvidenceRejected);
         }
         let label = self.destination_label(&request.target);
-        let evidence_lines = found
-            .iter()
-            .map(|item| {
-                format!(
-                    "- {}: {} [{}]",
-                    item.author.as_deref().unwrap_or("unknown"),
-                    item.excerpt,
-                    item.message_id
-                )
-            })
-            .collect::<Vec<_>>()
-            .join("\n");
-        let confirmation_message = format!(
-            "{header}\n\nDestination: {label}\nAccount: {account}\n\nMessage:\n{text}\n\nEvidence:\n{evidence}\n\nType send to publish this exact message. It is a new chat or channel post, not a thread reply.",
-            header = locale::text_for(&self.config.language, "notice-confirm-header"),
-            account = self.config.identity.account_id,
-            evidence = evidence_lines,
-        );
-        if confirmation_message.chars().count() > 12_000 {
-            return Err(AppError::InvalidInput);
-        }
         Ok(PreparedReply {
             target: request.target,
             destination_label: label,
             text: text.to_owned(),
             evidence: found,
-            confirmation_message,
         })
     }
 
@@ -1565,8 +1542,8 @@ mod tests {
         assert!(matches!(rejected, Err(AppError::EvidenceRejected)));
         assert_eq!(sends.load(Ordering::SeqCst), 0);
         let prepared = assisted.prepare_reply(request).await.unwrap();
-        assert!(prepared.confirmation_message.contains("I will review it."));
-        assert!(prepared.confirmation_message.contains("Type send"));
+        assert_eq!(prepared.text, "I will review it.");
+        assert_eq!(prepared.evidence.len(), 1);
         assert_eq!(sends.load(Ordering::SeqCst), 0);
         let receipt = assisted.publish_prepared(&prepared).await.unwrap();
         assert_eq!(receipt.message_id.as_deref(), Some("sent-1"));

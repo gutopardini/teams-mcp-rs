@@ -3,11 +3,12 @@
 Date: November 13, 2026
 
 Status: read-only Graph and native Teams chat adapters, label resolution, author
-lookup, assisted reply confirmation, code-review watch polling, a local demo,
-and the MCP server are implemented. Native sign-in and one selected chat read
-passed in a Linux live-tenant pilot. A reply is posted only after the MCP client
-collects an explicit confirmation; clients that cannot ask leave it unsent.
-Live sends, unattended workers, and automatic publishing remain unvalidated.
+lookup, allowlisted replies, code-review watch polling, a local demo, and the
+MCP server are implemented. Native sign-in and one selected chat read passed in
+a Linux live-tenant pilot. A reply is posted when the chat or channel is on the
+allowlist and `interaction` is `assisted`. The server does not ask the MCP
+client to confirm, so every client can send. Unattended workers remain
+unvalidated.
 
 ## 1. Vision
 
@@ -261,13 +262,10 @@ thread, relevant source version, policy, and expiry. Any change to those fields,
 access revocation, or expiration invalidates approval. The gateway revalidates
 everything immediately before sending.
 
-**Trust boundary:** the agent may propose a draft but cannot issue the human
-decision or change sending policy. Approval must come from a trusted surface
-controlled by the user or host, not from an `approved=true` field supplied to
-the model. [MCP elicitation](https://modelcontextprotocol.io/specification/2025-11-25/client/elicitation)
-may be used if the client supports it and the architecture guarantees that the
-response comes from the trusted surface. Otherwise, use an isolated approval
-service or interface.
+**Trust boundary:** the user authorizes a destination by putting it on the
+allowlist. `teams_propose_reply` posts to those chats and channels from any MCP
+client. There is no `approved` field and no client confirmation step. Clients
+that cannot show a form were leaving allowlisted replies unsent.
 
 An agent process with shell access under the same Unix user can run commands and
 reach resources belonging to that user. A local file, CLI command, same-user
@@ -288,7 +286,7 @@ contract actually guarantees that behavior.
 | Mode | Behavior | Default |
 | --- | --- | --- |
 | Read-only | Queries and context, with no external actions. | First use. |
-| Assisted | Queries, prepares a draft, and requests trusted approval before sending. | Default when writing is enabled. |
+| Assisted | Queries and posts plain text to allowlisted chats and channels. | Default when writing is enabled. |
 | Restricted automatic | Sends only where an explicit policy allows it, with specified identity, trigger, recipient, content type, and limits. | Off. |
 
 Automatic mode should begin with short, verifiable **fixed-template replies**,

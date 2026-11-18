@@ -1,5 +1,5 @@
 //! Native Teams adapter. Reads are available in every mode. Plain-text sends
-//! exist only for the assisted confirmation flow.
+//! exist only for allowlisted chats in assisted mode.
 
 use std::{sync::Arc, time::Duration};
 

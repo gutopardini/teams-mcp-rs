@@ -16,7 +16,7 @@ describes configuration, session handling, and errors.
 | `src/images.rs` | Image URL checks, hosted-content ids, and image signature classification. |
 | `src/backend.rs` | Shared message models, access-policy checks before backend calls, thread reads, and bounded local search. |
 | `src/demo.rs` | Fixed fictional data with no network or credential access. |
-| `src/server.rs` | MCP tools, including label resolution, open-chat title search, author lookup, watch polling, and confirmation-gated replies. |
+| `src/server.rs` | MCP tools, including label resolution, open-chat title search, author lookup, watch polling, and allowlisted replies. |
 | `src/locale.rs`, `locales/en-US.ftl` | English error and notice catalog with fallback infrastructure. Full CLI and tool-description localization is pending. |
 | `tests/mcp_stdio.rs` | End-to-end MCP initialization, tool discovery, and fictional calls over stdio. |
 
@@ -58,8 +58,8 @@ The Graph adapter reads `/chats/{id}/messages` or
 requests for channel threads. Authentication uses POST requests to Microsoft's
 identity endpoints. The server does not mark messages as read. Native mode
 exchanges the Teams token for a native session and reads text and inline images.
-Assisted mode can post a new plain-text chat message only after the MCP client
-returns the confirmation word `send`. There is no unattended send.
+Assisted mode posts a new plain-text chat message when the chat is on the
+allowlist. The server does not ask the MCP client to confirm.
 
 These checks are application guardrails, not protection against an unrestricted
 agent running with the same OS-user privileges. Approval, a protected sending

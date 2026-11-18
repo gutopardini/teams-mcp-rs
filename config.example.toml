@@ -4,9 +4,9 @@
 language = "en-US"
 # "graph" or "native_teams". Native mode currently supports chat reads only.
 backend = "graph"
-# "read_only" or "assisted". Assisted can post a reply only after the MCP
-# client shows the preview and the user types send. Restart the server after
-# changing this. Graph assisted mode also requests send scopes at login.
+# "read_only" or "assisted". Assisted posts to chats and channels in this
+# file. Any MCP client can send. Restart the server after changing this.
+# Graph assisted mode also requests send scopes at login.
 interaction = "read_only"
 
 [identity]

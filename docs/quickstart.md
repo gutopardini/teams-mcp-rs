@@ -59,8 +59,8 @@ chmod 600 "$MCP_CONFIG"
 The built-in Teams application ID is used when `client_id` is omitted. Native
 mode requests the Teams `/.default` resource plus OpenID identity scopes. The
 native credential can permit actions beyond these tools, including sending.
-The server reads text and inline images, and posts only in assisted mode after
-confirmation. Use this integration only where authorized by the account owner
+The server reads text and inline images, and posts only in assisted mode to an
+allowlisted chat. Use this integration only where authorized by the account owner
 and the tenant's policies. The server's allowlist does not reduce the
 privileges of the underlying Microsoft credential.
 
