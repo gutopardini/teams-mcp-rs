@@ -13,7 +13,7 @@ not in the chat transcript.
 
 ## What works today
 
-Linux is the only platform with a real sign-in. The demo runs wherever Rust
+Linux and macOS support device-code sign-in. On macOS, Microsoft tenant policies may prevent device-code sign-in. The demo runs wherever Rust
 builds, with fictional data and no network.
 
 | You want | What the server does |
@@ -43,9 +43,7 @@ The product we want is small enough that a person who never opens this
 repository can install a binary, sign in, and let their AI client do the rest.
 
 1. **The same flow on macOS and Windows.** The protocol and the tools are
-   already shared. Sign-in still stops at the Linux keyring. The next
-   credential stores are the macOS Keychain and Windows Credential Manager,
-   each proven with a live sign-in before we call that platform supported.
+   already shared. The Linux webview helper remains Linux-only. Windows still needs a credential store.
 2. **Finding a person stays a sidebar search.** Type part of a name, get the
    open chats whose titles match, and stop when more than one matches. No
    company-wide people search, and no scan of message history just to learn
@@ -71,7 +69,7 @@ a copy of the Teams desktop client, or a place to store tokens in the repo.
 ## Requirements
 
 - Rust 1.88 or later and Cargo.
-- For a real account: Linux, Secret Service, and the `secret-tool` program.
+- For a real account: macOS with an unlocked login keychain, or Linux with Secret Service and `secret-tool`.
   The demo does not need a keyring.
 - A work or school account whose tenant allows the chosen application.
 - The built-in application ID is the public Teams client ID, reused with
@@ -90,6 +88,16 @@ cargo run -- serve --demo
 
 Point an MCP client at that process. It returns fictional chats and never
 touches the network.
+
+## macOS
+
+Build with `cargo build --locked`. Use the device-code login below without a
+Linux browser helper. The macOS Security framework stores the refresh token as
+a generic password under `com.github.gutopardini.teams-mcp-rs.refresh-token`.
+The item is scoped by tenant, client and user UUID. Keep the binary at a stable
+path. macOS may ask for access again after a rebuild. Logout removes that
+item locally. For a live Keychain test using a fresh random identity, run
+`cargo test --locked keychain_roundtrip -- --ignored`.
 
 ## Use your account
 
