@@ -695,6 +695,10 @@ impl MicrosoftAuth {
         self.access_token_for(true).await
     }
 
+    pub(crate) async fn forget_access_token(&self) {
+        *self.cached.lock().await = None;
+    }
+
     async fn access_token_for(&self, bootstrap_chat: bool) -> Result<Zeroizing<String>> {
         let mut cached = self.cached.lock().await;
         if let Some(token) = cached

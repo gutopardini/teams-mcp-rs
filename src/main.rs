@@ -15,6 +15,7 @@ use teams_mcp_rs::{
     graph::GraphSource,
     locale,
     native::NativeSource,
+    push::PushWatch,
     server::TeamsMcpServer,
 };
 
@@ -39,6 +40,18 @@ enum Commands {
         /// Use fictional data and make no network requests.
         #[arg(long)]
         demo: bool,
+    },
+    /// Print new messages from the configured watches as they arrive, one JSON
+    /// line per event. It uses the Teams push connection and never sends.
+    Watch {
+        #[arg(long)]
+        config: PathBuf,
+        /// Last `baseline_id` already handled. Requires exactly one watch.
+        #[arg(long)]
+        since: Option<String>,
+        /// Describe connection events on stderr, without message content.
+        #[arg(long)]
+        verbose: bool,
     },
     /// Sign in using a separate Microsoft browser or device authorization flow.
     Login {
@@ -100,6 +113,28 @@ async fn run(cli: Cli) -> Result<()> {
                 .await
                 .map_err(|_| AppError::Protocol)?;
             Ok(())
+        }
+        Commands::Watch {
+            config,
+            since,
+            verbose,
+        } => {
+            let config = Config::load(&config)?;
+            if config.backend != Backend::NativeTeams {
+                return Err(AppError::UnsupportedOperation);
+            }
+            let auth = MicrosoftAuth::new(config.clone(), Arc::new(SystemSecretStore))?;
+            let source = Arc::new(NativeSource::new(Arc::new(auth))?);
+            let watches = config.watches.clone();
+            let service = TeamsService::new(config, source.clone());
+            PushWatch {
+                source: &source,
+                service: &service,
+                watches: &watches,
+                verbose,
+            }
+            .run(since)
+            .await
         }
         Commands::Login {
             config,

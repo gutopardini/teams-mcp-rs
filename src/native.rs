@@ -14,8 +14,8 @@ use zeroize::Zeroizing;
 use crate::{
     auth::{MicrosoftAuth, TokenProvider, bounded_body, http_client},
     backend::{
-        Author, Message, MessagePage, MessageSource, OpenChatMatch, OpenChatPage, SendReceipt,
-        Target, ThreadPage, record_image, title_matches_query, untrusted_notice,
+        Author, Message, MessagePage, MessageSource, OpenChatMatch, OpenChatPage, PreparedReply,
+        SendReceipt, Target, ThreadPage, mention_ranges, record_image, title_matches_query, untrusted_notice,
     },
     config::valid_id,
     error::{AppError, Result},
@@ -26,10 +26,12 @@ const AUTHZ: &str = "https://teams.microsoft.com/api/authsvc/v1.0/authz";
 const DIRECTORY: &str = "https://teams.microsoft.com/api/csa/api/v1/teams/users/ME/conversations";
 const MAX_RESPONSE: usize = 2 * 1024 * 1024;
 const MAX_TEXT: usize = 8_000;
+const MAX_QUOTE_PREVIEW: usize = 160;
 
 #[async_trait]
 trait NativeTokenProvider: Send + Sync {
     async fn token(&self, setup: bool) -> Result<Zeroizing<String>>;
+    async fn forget(&self) {}
 }
 
 #[async_trait]
@@ -40,6 +42,10 @@ impl NativeTokenProvider for MicrosoftAuth {
         } else {
             self.access_token().await
         }
+    }
+
+    async fn forget(&self) {
+        self.forget_access_token().await;
     }
 }
 
@@ -162,6 +168,16 @@ impl NativeSource {
             fixture_origin: None,
             session: Mutex::new(None),
         })
+    }
+
+    pub(crate) async fn push_token(&self) -> Result<Zeroizing<String>> {
+        Ok(self.session(false).await?.token)
+    }
+
+    /// Drops cached tokens that the service no longer accepts.
+    pub(crate) async fn forget_session(&self) {
+        *self.session.lock().await = None;
+        self.auth.forget().await;
     }
 
     async fn session(&self, setup: bool) -> Result<NativeSession> {
@@ -931,16 +947,38 @@ impl MessageSource for NativeSource {
         matches!(target, Target::Chat { .. })
     }
 
+    fn supports_quotes(&self) -> bool {
+        true
+    }
+
     async fn send_text(
         &self,
-        target: &Target,
-        text: &str,
+        reply: &PreparedReply,
         client_message_id: &str,
     ) -> Result<SendReceipt> {
-        let Target::Chat { chat_id } = target else {
+        let Target::Chat { chat_id } = &reply.target else {
             return Err(AppError::UnsupportedOperation);
         };
         let session = self.session(false).await?;
+        // Teams stores the sender name given here. Without it, later quotes of
+        // this message show a placeholder instead of a person.
+        let own = self.account_id.to_ascii_lowercase();
+        let mut people = vec![own.clone()];
+        let quoted = reply.quote.as_ref().and_then(|quote| {
+            let person = quote.sender_id.strip_prefix("8:orgid:")?;
+            quote.sender_name.is_none().then(|| person.to_ascii_lowercase())
+        });
+        people.extend(quoted.clone());
+        let names = self.peer_names(&session, &people).await.unwrap_or_default();
+        let name = reply
+            .quote
+            .as_ref()
+            .and_then(|quote| quote.sender_name.as_ref())
+            .or_else(|| names.get(quoted.as_ref()?));
+        let mut body = message_body(reply, name.map(String::as_str), client_message_id)?;
+        if let Some(name) = names.get(&own) {
+            body["imdisplayname"] = name.as_str().into();
+        }
         let url = Self::messages_url(&session, chat_id)?;
         let response = self
             .client
@@ -949,12 +987,7 @@ impl MessageSource for NativeSource {
                 "Authentication",
                 format!("skypetoken={}", session.token.as_str()),
             )
-            .json(&serde_json::json!({
-                "content": plain_teams_html(text),
-                "messagetype": "RichText/Html",
-                "contenttype": "text",
-                "clientmessageid": client_message_id,
-            }))
+            .json(&body)
             .send()
             .await
             .map_err(|_| AppError::OutcomeUnknown)?;
@@ -984,18 +1017,116 @@ impl MessageSource for NativeSource {
     }
 }
 
-fn plain_teams_html(text: &str) -> String {
+fn escape_html(text: &str) -> String {
     let mut escaped = String::new();
     for ch in text.chars() {
         match ch {
             '&' => escaped.push_str("&amp;"),
             '<' => escaped.push_str("&lt;"),
             '>' => escaped.push_str("&gt;"),
+            '"' => escaped.push_str("&quot;"),
             '\n' => escaped.push_str("<br/>"),
             _ => escaped.push(ch),
         }
     }
-    format!("<p>{escaped}</p>")
+    escaped
+}
+
+/// Escaped text with web addresses as links, which Teams does not add itself.
+fn linked_html(text: &str) -> String {
+    let mut html = String::new();
+    let mut rest = text;
+    while let Some(start) = ["https://", "http://"]
+        .iter()
+        .filter_map(|scheme| rest.find(scheme))
+        .min()
+    {
+        let (before, tail) = rest.split_at(start);
+        let end = tail
+            .find(|ch: char| ch.is_whitespace() || matches!(ch, '<' | '>' | '"'))
+            .unwrap_or(tail.len());
+        let address = tail[..end].trim_end_matches(['.', ',', ';', ':', '!', '?', ')', ']', '\'']);
+        rest = &tail[address.len()..];
+        html.push_str(&escape_html(before));
+        if Url::parse(address).is_ok() {
+            let address = escape_html(address);
+            html.push_str(&format!("<a href=\"{address}\">{address}</a>"));
+        } else {
+            html.push_str(&escape_html(address));
+        }
+    }
+    html.push_str(&escape_html(rest));
+    html
+}
+
+/// The payload Teams clients send for a message, a quoted reply, and mentions.
+fn message_body(
+    reply: &PreparedReply,
+    quote_author: Option<&str>,
+    client_message_id: &str,
+) -> Result<serde_json::Value> {
+    let mut content = String::new();
+    let mut properties = serde_json::Map::new();
+    if let Some(quote) = &reply.quote {
+        let words = quote.text.split_whitespace().collect::<Vec<_>>().join(" ");
+        let mut preview: String = words.chars().take(MAX_QUOTE_PREVIEW).collect();
+        if preview.len() < words.len() {
+            preview.push('…');
+        }
+        let mut origin = serde_json::json!({
+            "messageId": quote.message_id,
+            "sender": quote.sender_id,
+        });
+        let mut time = String::new();
+        // Native message ids are the arrival time in milliseconds.
+        if let Ok(millis) = quote.message_id.parse::<u64>() {
+            origin["time"] = millis.into();
+            time = format!("<span itemprop=\"time\" itemid=\"{millis}\"></span>");
+        }
+        content.push_str(&format!(
+            "<blockquote itemscope=\"\" itemtype=\"http://schema.skype.com/Reply\" itemid=\"{}\"><strong itemprop=\"mri\" itemid=\"{}\">{}</strong>{time}<p itemprop=\"preview\">{}</p></blockquote>",
+            escape_html(&quote.message_id),
+            escape_html(&quote.sender_id),
+            escape_html(quote_author.unwrap_or("Teams")),
+            escape_html(&preview),
+        ));
+        // Teams expects these properties as JSON text.
+        properties.insert("qtdMsgs".into(), serde_json::json!([origin]).to_string().into());
+    }
+    content.push_str("<p>");
+    let mut end = 0;
+    let mut people = Vec::new();
+    let ranges = mention_ranges(&reply.text, &reply.mentions).ok_or(AppError::InvalidInput)?;
+    for (item, (range, index)) in ranges.into_iter().enumerate() {
+        let mention = &reply.mentions[index];
+        content.push_str(&linked_html(&reply.text[end..range.start]));
+        content.push_str(&format!(
+            "<span itemscope=\"\" itemtype=\"http://schema.skype.com/Mention\" itemid=\"{item}\">{}</span>",
+            escape_html(&mention.text)
+        ));
+        people.push(serde_json::json!({
+            "itemid": item.to_string(),
+            "mri": mention.user_id,
+            "mentionType": "person",
+            "displayName": mention.text,
+        }));
+        end = range.end;
+    }
+    content.push_str(&linked_html(&reply.text[end..]));
+    content.push_str("</p>");
+    if !people.is_empty() {
+        properties.insert("mentions".into(), serde_json::Value::from(people).to_string().into());
+    }
+    let mut body = serde_json::json!({
+        "content": content,
+        "messagetype": "RichText/Html",
+        "contenttype": "text",
+        "clientmessageid": client_message_id,
+    });
+    if !properties.is_empty() {
+        body["properties"] = properties.into();
+    }
+    Ok(body)
 }
 
 fn location_message_id(location: &str) -> Option<String> {
@@ -1012,7 +1143,7 @@ fn location_message_id(location: &str) -> Option<String> {
 mod tests {
     use super::*;
     use crate::{
-        backend::{MessagesRequest, ProposeReplyRequest, TeamsService},
+        backend::{Mention, MessagesRequest, ProposeReplyRequest, Quote, TeamsService},
         config::{Backend, Interaction},
         demo::demo_config,
     };
@@ -1035,12 +1166,81 @@ mod tests {
         }
     }
 
+    fn reply(text: &str) -> PreparedReply {
+        PreparedReply {
+            target: Target::Chat {
+                chat_id: "19:fictional-chat@thread.v2".into(),
+            },
+            destination_label: "Example chat".into(),
+            text: text.into(),
+            evidence: Vec::new(),
+            quote: None,
+            mentions: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn web_addresses_become_links_without_trailing_punctuation() {
+        assert_eq!(
+            linked_html("See (https://example.com/a?b=1&c=2), <ok>\nhttp://example.org."),
+            "See (<a href=\"https://example.com/a?b=1&amp;c=2\">https://example.com/a?b=1&amp;c=2</a>), &lt;ok&gt;<br/><a href=\"http://example.org\">http://example.org</a>."
+        );
+        assert_eq!(linked_html("https:// javascript:x"), "https:// javascript:x");
+    }
+
+    #[test]
+    fn quotes_and_mentions_use_the_teams_message_format() {
+        let ana = "8:orgid:aaaaaaaa-0000-0000-0000-000000000001";
+        let rui = "8:orgid:bbbbbbbb-0000-0000-0000-000000000002";
+        let mut reply = reply("Thanks, Ana <3 and Rui!");
+        reply.quote = Some(Quote {
+            message_id: "1793400000001".into(),
+            sender_id: ana.into(),
+            sender_name: None,
+            text: format!("See\n<b> {}", "w".repeat(200)),
+        });
+        reply.mentions = vec![
+            Mention { text: "Rui".into(), user_id: rui.into() },
+            Mention { text: "Ana".into(), user_id: ana.into() },
+        ];
+        let body = message_body(&reply, Some("Ana \"A\""), "1").unwrap();
+        let content = body["content"].as_str().unwrap();
+        assert!(content.starts_with("<blockquote itemscope=\"\" itemtype=\"http://schema.skype.com/Reply\" itemid=\"1793400000001\">"));
+        assert!(content.contains(">Ana &quot;A&quot;</strong>"));
+        assert!(content.contains("See &lt;b&gt; www") && content.contains("…</p></blockquote>"));
+        assert!(content.contains("itemid=\"0\">Ana</span> &lt;3 and <span"));
+        assert!(content.ends_with("itemid=\"1\">Rui</span>!</p>"));
+        let parse = |key: &str| -> serde_json::Value {
+            serde_json::from_str(body["properties"][key].as_str().unwrap()).unwrap()
+        };
+        assert_eq!(
+            parse("qtdMsgs"),
+            json!([{"messageId": "1793400000001", "sender": ana, "time": 1793400000001u64}])
+        );
+        assert_eq!(parse("mentions")[0]["mri"], ana);
+        assert_eq!(parse("mentions")[1]["mri"], rui);
+
+        for mentions in [
+            vec![Mention { text: "Zoe".into(), user_id: ana.into() }],
+            vec![Mention { text: "Ana".into(), user_id: "someone".into() }],
+            vec![
+                Mention { text: "Ana".into(), user_id: ana.into() },
+                Mention { text: "Ana".into(), user_id: rui.into() },
+            ],
+        ] {
+            reply.mentions = mentions;
+            assert!(message_body(&reply, None, "1").is_err());
+        }
+    }
+
     #[test]
     fn plain_text_replies_are_escaped_before_they_are_posted() {
+        let body = message_body(&reply("Use <tag> & \"quotes\"\nnext"), None, "1").unwrap();
         assert_eq!(
-            plain_teams_html("Use <tag> & \"quotes\"\nnext"),
-            "<p>Use &lt;tag&gt; &amp; \"quotes\"<br/>next</p>"
+            body["content"],
+            "<p>Use &lt;tag&gt; &amp; &quot;quotes&quot;<br/>next</p>"
         );
+        assert!(body.get("properties").is_none());
         assert_eq!(location_message_id("/v1/messages/1793400000001"), Some("1793400000001".into()));
         assert_eq!(location_message_id("/v1/messages/not-numeric"), None);
     }
@@ -1241,6 +1441,8 @@ mod tests {
                 },
                 text: "A fictional reply that must not be sent.".into(),
                 evidence: Vec::new(),
+                quote_message_id: None,
+                mentions: Vec::new(),
             })
             .await;
         assert!(matches!(denied, Err(AppError::Forbidden)));

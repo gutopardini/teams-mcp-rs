@@ -40,18 +40,14 @@ pub enum Interaction {
     Assisted,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum WatchPurpose {
-    CodeReview,
-}
-
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Watch {
     pub chat_id: String,
     pub label: String,
-    pub purpose: WatchPurpose,
+    /// Free label returned with each result. The server does not interpret it.
+    #[serde(default)]
+    pub purpose: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -126,6 +122,7 @@ impl Config {
         for watch in &self.watches {
             if !chats.contains(watch.chat_id.as_str())
                 || !valid_label(&watch.label)
+                || watch.purpose.as_deref().is_some_and(|text| !valid_label(text))
                 || !watch_labels.insert(watch.label.as_str())
             {
                 return Err(AppError::InvalidConfig);
@@ -278,7 +275,7 @@ mod tests {
         config.watches.push(Watch {
             chat_id: config.chats[0].chat_id.clone(),
             label: "Example review".into(),
-            purpose: WatchPurpose::CodeReview,
+            purpose: Some("reviews".into()),
         });
         config.validate().unwrap();
         config.watches[0].chat_id = "19:missing@thread.v2".into();

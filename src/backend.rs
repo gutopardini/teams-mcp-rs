@@ -191,6 +191,30 @@ pub struct ProposeReplyRequest {
     pub text: String,
     #[schemars(description = "One to five quotes that must match fetched messages")]
     pub evidence: Vec<EvidenceCite>,
+    #[serde(default)]
+    #[schemars(description = "Show the reply as a Teams quote of this message. It must also be one of the evidence message IDs. Native chats only.")]
+    pub quote_message_id: Option<String>,
+    #[serde(default)]
+    #[schemars(description = "People to notify, at most five. Native chats only.")]
+    pub mentions: Vec<Mention>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Mention {
+    #[schemars(description = "Name exactly as it appears in the reply text. Its first occurrence becomes the mention.")]
+    pub text: String,
+    #[schemars(description = "author.id of a fetched message, such as 8:orgid:<uuid>")]
+    pub user_id: String,
+}
+
+/// The message a reply is attached to, taken from the fetched page.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Quote {
+    pub message_id: String,
+    pub sender_id: String,
+    pub sender_name: Option<String>,
+    pub text: String,
 }
 
 #[derive(Clone, Debug, Deserialize, JsonSchema)]
@@ -300,6 +324,8 @@ pub struct PreparedReply {
     pub destination_label: String,
     pub text: String,
     pub evidence: Vec<VerifiedEvidence>,
+    pub quote: Option<Quote>,
+    pub mentions: Vec<Mention>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -312,7 +338,7 @@ pub struct SendReceipt {
 pub struct PollOutcome {
     pub status: &'static str,
     pub label: Option<String>,
-    pub purpose: Option<&'static str>,
+    pub purpose: Option<String>,
     pub baseline_id: Option<String>,
     pub messages: Vec<Message>,
     pub truncated: bool,
@@ -357,11 +383,15 @@ pub trait MessageSource: Send + Sync {
 
     async fn send_text(
         &self,
-        _target: &Target,
-        _text: &str,
+        _reply: &PreparedReply,
         _client_message_id: &str,
     ) -> Result<SendReceipt> {
         Err(AppError::UnsupportedOperation)
+    }
+
+    /// Whether [`Self::send_text`] can attach a quote and mentions.
+    fn supports_quotes(&self) -> bool {
+        false
     }
 
     /// Titles of chats already open in Teams. The default does not invent a directory.
@@ -739,6 +769,19 @@ impl TeamsService {
         {
             return Err(AppError::InvalidInput);
         }
+        if (request.quote_message_id.is_some() || !request.mentions.is_empty())
+            && !self.source.supports_quotes()
+        {
+            return Err(AppError::UnsupportedOperation);
+        }
+        if mention_ranges(text, &request.mentions).is_none()
+            || request.quote_message_id.as_ref().is_some_and(|id| {
+                !request.evidence.iter().any(|cite| &cite.message_id == id)
+            })
+        {
+            return Err(AppError::InvalidInput);
+        }
+        let mut quote = None;
         let mut wanted = Vec::new();
         let mut seen = std::collections::HashSet::new();
         for cite in &request.evidence {
@@ -775,6 +818,9 @@ impl TeamsService {
                 };
                 if let Some((_, excerpt)) = wanted.iter().find(|(id, _)| *id == message.id) {
                     if body.contains(excerpt) {
+                        if request.quote_message_id.as_ref() == Some(&message.id) {
+                            quote = Some(quoted(message, body)?);
+                        }
                         found.push(VerifiedEvidence {
                             message_id: message.id.clone(),
                             excerpt: (*excerpt).to_owned(),
@@ -801,6 +847,8 @@ impl TeamsService {
             destination_label: label,
             text: text.to_owned(),
             evidence: found,
+            quote,
+            mentions: request.mentions,
         })
     }
 
@@ -817,11 +865,19 @@ impl TeamsService {
         }
         let client_message_id = new_client_message_id();
         self.source
-            .send_text(&prepared.target, &prepared.text, &client_message_id)
+            .send_text(prepared, &client_message_id)
             .await
     }
 
     pub async fn poll(&self, request: PollRequest) -> Result<PollOutcome> {
+        self.poll_watch(request, true).await
+    }
+
+    pub(crate) async fn poll_watch(
+        &self,
+        request: PollRequest,
+        images: bool,
+    ) -> Result<PollOutcome> {
         if let Some(since_id) = &request.since_id {
             if since_id.is_empty() || since_id.len() > 512 || !valid_id(since_id) {
                 return Err(AppError::InvalidInput);
@@ -867,11 +923,14 @@ impl TeamsService {
             chat_id: watch.chat_id.clone(),
         };
         let page = self
-            .messages(MessagesRequest {
-                target,
-                limit: Some(25),
-                cursor: None,
-            })
+            .read_messages(
+                MessagesRequest {
+                    target,
+                    limit: Some(25),
+                    cursor: None,
+                },
+                images,
+            )
             .await?;
         let baseline_id = newest_id(&page.messages);
         let unattended = locale::text_for(&self.config.language, "notice-watch-unattended");
@@ -880,7 +939,7 @@ impl TeamsService {
             return Ok(PollOutcome {
                 status: "baseline",
                 label: Some(watch.label),
-                purpose: Some(watch.purpose),
+                purpose: watch.purpose,
                 baseline_id,
                 messages: Vec::new(),
                 truncated: false,
@@ -895,7 +954,7 @@ impl TeamsService {
             return Ok(PollOutcome {
                 status: "gap",
                 label: Some(watch.label),
-                purpose: Some(watch.purpose),
+                purpose: watch.purpose,
                 baseline_id,
                 messages: Vec::new(),
                 truncated: false,
@@ -918,7 +977,7 @@ impl TeamsService {
                     return Ok(PollOutcome {
                         status: "gap",
                         label: Some(watch.label),
-                        purpose: Some(watch.purpose),
+                        purpose: watch.purpose,
                         baseline_id,
                         messages: Vec::new(),
                         truncated: false,
@@ -936,12 +995,19 @@ impl TeamsService {
         Ok(PollOutcome {
             status: if newer.is_empty() { "baseline" } else { "messages" },
             label: Some(watch.label),
-            purpose: Some(watch.purpose),
+            purpose: watch.purpose,
             baseline_id,
             messages: newer,
             truncated,
             notice: format!("{unattended}\n{}", locale::text_for(&self.config.language, "notice-untrusted")),
         })
+    }
+
+    pub(crate) fn watch_started(&self, label: &str) -> bool {
+        self.watch_state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .contains_key(label)
     }
 
     fn remember_watch(&self, label: &str, baseline: &Option<String>) {
@@ -1011,7 +1077,7 @@ impl TeamsService {
                 return Ok(WatchPick::One(SelectedWatch {
                     chat_id: watch.chat_id.clone(),
                     label: watch.label.clone(),
-                    purpose: "code_review",
+                    purpose: watch.purpose.clone(),
                 }));
             }
             return Ok(WatchPick::Ask {
@@ -1037,7 +1103,7 @@ impl TeamsService {
             return Ok(WatchPick::One(SelectedWatch {
                 chat_id: watch.chat_id.clone(),
                 label: watch.label.clone(),
-                purpose: "code_review",
+                purpose: watch.purpose.clone(),
             }));
         }
         Ok(WatchPick::Ask {
@@ -1168,13 +1234,57 @@ fn drain_message_images(messages: &mut [Message], out: &mut Vec<(String, ImageBy
 struct SelectedWatch {
     chat_id: String,
     label: String,
-    purpose: &'static str,
+    purpose: Option<String>,
 }
 
 enum WatchPick {
     None,
     One(SelectedWatch),
     Ask { labels: Vec<String> },
+}
+
+fn quoted(message: &Message, body: &str) -> Result<Quote> {
+    let author = message.author.as_ref().ok_or(AppError::InvalidInput)?;
+    // A quoted reply carries its own quote first; show what this author wrote.
+    let own: String = body
+        .lines()
+        .filter(|line| !line.starts_with('>'))
+        .collect::<Vec<_>>()
+        .join(" ");
+    Ok(Quote {
+        message_id: message.id.clone(),
+        sender_id: author.id.clone().ok_or(AppError::InvalidInput)?,
+        sender_name: author
+            .display_name
+            .clone()
+            .filter(|name| !name.trim().is_empty()),
+        text: if own.trim().is_empty() { body.to_owned() } else { own },
+    })
+}
+
+/// Byte ranges of each mention in the text, in text order, with its index.
+/// None when a name is missing, repeated, overlapping, or has no person id.
+pub(crate) fn mention_ranges(
+    text: &str,
+    mentions: &[Mention],
+) -> Option<Vec<(std::ops::Range<usize>, usize)>> {
+    if mentions.len() > 5 {
+        return None;
+    }
+    let mut ranges = Vec::new();
+    for (index, mention) in mentions.iter().enumerate() {
+        let person = mention.user_id.strip_prefix("8:orgid:")?;
+        if person.len() != 36 || Uuid::parse_str(person).is_err() || mention.text.trim().is_empty() {
+            return None;
+        }
+        let start = text.find(&mention.text)?;
+        ranges.push((start..start + mention.text.len(), index));
+    }
+    ranges.sort_by_key(|(range, _)| range.start);
+    ranges
+        .windows(2)
+        .all(|pair| pair[0].0.end <= pair[1].0.start)
+        .then_some(ranges)
 }
 
 fn plain_reply_text(text: &str) -> bool {
@@ -1415,8 +1525,7 @@ mod tests {
 
         async fn send_text(
             &self,
-            _target: &Target,
-            _text: &str,
+            _reply: &PreparedReply,
             client_message_id: &str,
         ) -> Result<SendReceipt> {
             self.sends.fetch_add(1, Ordering::SeqCst);
@@ -1521,6 +1630,8 @@ mod tests {
                 message_id: "1".into(),
                 excerpt: "review the patch".into(),
             }],
+            quote_message_id: None,
+            mentions: Vec::new(),
         };
         assert!(matches!(
             readonly.prepare_reply(request.clone()).await,
@@ -1541,6 +1652,13 @@ mod tests {
             .await;
         assert!(matches!(rejected, Err(AppError::EvidenceRejected)));
         assert_eq!(sends.load(Ordering::SeqCst), 0);
+        let unsupported = assisted
+            .prepare_reply(ProposeReplyRequest {
+                quote_message_id: Some("1".into()),
+                ..request.clone()
+            })
+            .await;
+        assert!(matches!(unsupported, Err(AppError::UnsupportedOperation)));
         let prepared = assisted.prepare_reply(request).await.unwrap();
         assert_eq!(prepared.text, "I will review it.");
         assert_eq!(prepared.evidence.len(), 1);
@@ -1552,12 +1670,12 @@ mod tests {
 
     #[tokio::test]
     async fn watch_polling_establishes_a_baseline_and_does_not_replay_old_requests() {
-        use crate::config::{Watch, WatchPurpose};
+        use crate::config::Watch;
         let mut config = demo_config();
         config.watches.push(Watch {
             chat_id: "19:fictional-chat@thread.v2".into(),
             label: "Example review".into(),
-            purpose: WatchPurpose::CodeReview,
+            purpose: None,
         });
         let service = TeamsService::new(
             config,

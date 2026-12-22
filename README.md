@@ -22,7 +22,7 @@ builds, with fictional data and no network.
 | Find a chat the way the Teams sidebar does | `teams_search_open_chats` filters titles of chats already open in Teams. It does not search the company directory and does not read messages. |
 | Read what one person said | `teams_find_messages` returns that person's messages only when the name matches one author. |
 | Reply | `teams_propose_reply` posts the exact text to an allowlisted chat or channel. The quote has to come from a real message. Any MCP client can send. |
-| Watch a code-review chat | `teams_poll_watch` records a baseline first and later returns only newer messages. It never sends. |
+| Watch a chat | `teams_poll_watch` records a baseline first and later returns only newer messages. `teams-mcp watch` prints them as they arrive, over push. Neither sends. |
 | See a picture posted in the chat | The read tools return up to four images as MCP image blocks, tied to the message id. The contract is in [docs/images.md](docs/images.md). |
 
 Reads use the signed-in account and do not require an allowlist. The allowlist
@@ -55,8 +55,8 @@ repository can install a binary, sign in, and let their AI client do the rest.
    a confirmation form are not a second gate.
 4. **A reply can cite the conversation.** Evidence has to be a real excerpt.
    The server keeps refusing to post when the quote was not actually said.
-5. **Code-review watches can wake an agent.** A configured chat can report
-   that someone asked for a review. The watch never posts by itself. Any
+5. **Watches can wake an agent.** A configured chat can report
+   that a message arrived. The watch never posts by itself. Any
    reply is a separate `teams_propose_reply` call to that allowlisted chat.
 6. **Graph and native Teams stay explicit.** The config chooses one backend.
    Graph needs an application registration the tenant has authorized. Native
@@ -150,8 +150,8 @@ process can still hold an access token in memory.
 | `teams_resolve_target` | One allowlisted label or exact ID. Otherwise, candidates and no selection. |
 | `teams_search_open_chats` | Title filter of chats already open in Teams. Several matches, or an incomplete list, means no selection. |
 | `teams_find_messages` | One author's messages. Several matching names return no message text. Pictures on the returned messages are included. |
-| `teams_poll_watch` | A configured code-review watch. The first call only stores a baseline. Newer messages can include pictures. |
-| `teams_propose_reply` | Post a plain-text reply to an allowlisted chat or channel. |
+| `teams_poll_watch` | A configured watch. The first call only stores a baseline. Newer messages can include pictures. |
+| `teams_propose_reply` | Post a plain-text reply to an allowlisted chat or channel. In native chats it can quote a message and mention people. |
 
 Pages hold at most 50 messages. Cursors are accepted only for the same service
 and the same resource. A read attaches at most four images, each at most

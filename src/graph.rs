@@ -9,7 +9,7 @@ use url::Url;
 use crate::{
     auth::{TokenProvider, bounded_body, http_client},
     backend::{
-        Author, Message, MessagePage, MessageSource, SendReceipt, Target, ThreadPage,
+        Author, Message, MessagePage, MessageSource, PreparedReply, SendReceipt, Target, ThreadPage,
         message_coverage, record_image, untrusted_notice,
     },
     config::valid_id,
@@ -406,18 +406,17 @@ impl MessageSource for GraphSource {
 
     async fn send_text(
         &self,
-        target: &Target,
-        text: &str,
+        reply: &PreparedReply,
         client_message_id: &str,
     ) -> Result<SendReceipt> {
-        let url = self.messages_url(target)?;
+        let url = self.messages_url(&reply.target)?;
         let token = self.token_provider.access_token().await?;
         let response = self
             .client
             .post(url)
             .bearer_auth(token.as_str())
             .json(&serde_json::json!({
-                "body": { "contentType": "text", "content": text }
+                "body": { "contentType": "text", "content": reply.text }
             }))
             .send()
             .await
@@ -676,6 +675,8 @@ mod tests {
                 target: denied,
                 text: "A fictional reply that must not be sent.".into(),
                 evidence: Vec::new(),
+                quote_message_id: None,
+                mentions: Vec::new(),
             })
             .await;
         assert!(matches!(denied_reply, Err(AppError::Forbidden)));

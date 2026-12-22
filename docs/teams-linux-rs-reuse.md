@@ -23,16 +23,19 @@ The implementation is informed by the existing project's discoveries:
   service session, then validates the cursor before forwarding its token.
 - **Messages and threads:** keep channel roots and replies distinct, expose
   source identity and timestamps, bound content, and indicate incomplete pages.
-- **Events:** retain the original project's reconnection and reconciliation
-  findings for the planned monitor; no real-time transport is exposed yet.
+- **Events:** `teams-mcp watch` uses the push connection as a wake-up only and
+  reads messages through the existing bounded path. It registers for chat
+  events, not calls, and does not report the account as active.
 - **Transport limitations:** native mode supports text and inline-image chat
   reads, and assisted plain-text sends to allowlisted chats. Image host checks
   are in [images.md](images.md). It does not implement channels or channel
   replies. A single live chat read does not establish completeness or
   behavior across tenants.
 
-No source code was copied from `teams-linux-rs` or Better Teams for this
-increment. The public application ID was embedded with the user's explicit
+`src/push.rs` adapts the session negotiation, frame acknowledgements, and chat
+registration of the `ost` core vendored in `teams-linux-rs`. That core is MIT
+licensed and its license is kept in `third_party/ost/LICENSE`. No other source
+code was copied from `teams-linux-rs` or Better Teams. The public application ID was embedded with the user's explicit
 approval; no other environment values were imported. The shared findings,
 provenance, license boundaries, source links,
 and differences between the local and published source revisions are documented

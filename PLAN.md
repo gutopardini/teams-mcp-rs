@@ -29,7 +29,7 @@ behavior.
 
 ### Example use cases
 
-1. From a terminal: “What was decided about VSUS-1234 in the incidents channel?”
+1. From a terminal: “What was decided about PROJ-1234 in the incidents channel?”
    The agent checks only the authorized channel and returns decisions, questions,
    and next steps with authors, dates, and references to the source messages.
 2. When a message arrives in a monitored channel, collect its thread, summarize

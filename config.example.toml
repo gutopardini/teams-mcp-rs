@@ -25,9 +25,9 @@ label = "Example incidents channel"
 chat_id = "19:fictional-chat@thread.v2"
 label = "Example chat"
 
-# A watch lets a loop poll one allowlisted chat for new code-review requests.
+# A watch lets a loop poll one allowlisted chat for new messages.
 # The chat_id must also appear in [[chats]]. Polling never sends a reply.
 # [[watches]]
 # chat_id = "19:fictional-chat@thread.v2"
 # label = "Example review"
-# purpose = "code_review"
+# purpose = "any label for your client"

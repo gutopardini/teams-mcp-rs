@@ -13,6 +13,7 @@ describes configuration, session handling, and errors.
 | `src/auth.rs` | Microsoft browser sign-in with PKCE, device-code and refresh flows, account verification, in-memory access-token cache, and the Linux Secret Service adapter. |
 | `src/graph.rs` | Read-only Microsoft Graph requests, validated pagination, bounded responses, and message normalization. |
 | `src/native.rs` | Native Teams session exchange, local chat discovery, bounded text and inline-image chat reads, and validated regional service URLs and cursors. |
+| `src/push.rs` | Teams push connection behind `teams-mcp watch`: negotiation, chat registration, acknowledgements, and reconnection. |
 | `src/images.rs` | Image URL checks, hosted-content ids, and image signature classification. |
 | `src/backend.rs` | Shared message models, access-policy checks before backend calls, thread reads, and bounded local search. |
 | `src/demo.rs` | Fixed fictional data with no network or credential access. |
