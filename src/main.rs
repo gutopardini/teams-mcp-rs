@@ -272,7 +272,7 @@ fn selected_chat_index(input: &str, count: usize) -> Option<usize> {
         .map(|n| n - 1)
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 fn write_private_config(path: &Path, original: &str, updated: &str) -> Result<()> {
     use std::os::unix::fs::OpenOptionsExt;
     let temp = path.with_extension(format!("teams-mcp-{:016x}.tmp", rand::random::<u64>()));
@@ -298,7 +298,7 @@ fn write_private_config(path: &Path, original: &str, updated: &str) -> Result<()
     result
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(unix))]
 fn write_private_config(_path: &Path, _original: &str, _updated: &str) -> Result<()> {
     Err(AppError::UnsupportedPlatform)
 }
@@ -316,7 +316,7 @@ mod tests {
         }
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(unix)]
     #[test]
     fn configuration_updates_are_private_and_reject_stale_input() {
         use std::os::unix::fs::PermissionsExt;

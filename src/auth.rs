@@ -120,6 +120,11 @@ async fn secret_tool(action: &str, identity: &Identity, value: Option<&str>) -> 
     Ok(output.stdout)
 }
 
+#[cfg(target_os = "macos")]
+#[path = "macos_keychain.rs"]
+mod macos_keychain;
+
+#[cfg(not(target_os = "macos"))]
 #[async_trait]
 impl SecretStore for SystemSecretStore {
     async fn load(&self, identity: &Identity) -> Result<Zeroizing<String>> {
