@@ -121,7 +121,7 @@ or tokens for diagnosis.
 
 | Code | Meaning and response |
 | --- | --- |
-| `forbidden` | A reply target is not in the loaded allowlist. Reads do not return this code. Add the chat or channel and restart before sending. |
+| `forbidden` | A reply or reaction target is not in the loaded allowlist. Reads do not return this code. Add the chat or channel and restart before sending. |
 | `invalid_input` | An identifier, page size, search query, or cursor length is invalid. Check the tool schema and bounds. |
 | `unsupported_operation` | The selected backend does not implement this operation; native channel and thread reads are not yet available. |
 | `invalid_cursor` | The cursor is malformed or targets a different origin, resource, or thread. Use an unmodified cursor returned for the same target. |
@@ -141,9 +141,10 @@ or tokens for diagnosis.
 | `invalid_response` | The service returned data in an unsupported or inconsistent form. The server does not guess missing data. |
 | `invalid_config` | The file is missing, invalid, or outside the configuration rules. Compare it with the example. |
 | `no_resources` | Kept in the error catalog. Sign-in with an empty allowlist requests read scopes and does not return this code. |
-| `interaction_read_only` | A reply was requested while `interaction` is `read_only`. Set `assisted` and restart the server. |
+| `interaction_read_only` | A reply or reaction was requested while `interaction` is `read_only`. Set `assisted` and restart the server. |
 | `evidence_rejected` | A cited message was not in the fetched pages, or the excerpt is not contained in that message. |
-| `outcome_unknown` | A confirmed send did not return a definitive result. Check Teams before trying again. The server does not retry it. |
+| `message_not_found` | The message to react to is deleted or is not in the three latest pages of the chat. |
+| `outcome_unknown` | A send or reaction did not return a definitive result. Check Teams before trying again. The server does not retry it. |
 | `protocol_error` | The MCP stdio transport failed. Check the client launch command and keep stdout reserved for MCP traffic. |
 
 An access token can also be revoked before its cached expiration. If a running

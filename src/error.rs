@@ -48,6 +48,8 @@ pub enum AppError {
     InteractionReadOnly,
     #[error("The cited evidence does not match the fetched messages")]
     EvidenceRejected,
+    #[error("The message was not found in the fetched messages")]
+    MessageNotFound,
     #[error("The send result is unknown and was not retried")]
     OutcomeUnknown,
     #[error("The MCP transport failed")]
@@ -79,6 +81,7 @@ impl AppError {
             Self::NoResources => "no_resources",
             Self::InteractionReadOnly => "interaction_read_only",
             Self::EvidenceRejected => "evidence_rejected",
+            Self::MessageNotFound => "message_not_found",
             Self::OutcomeUnknown => "outcome_unknown",
             Self::Protocol => "protocol_error",
         }
@@ -108,6 +111,7 @@ impl AppError {
             Self::NoResources => "error-no-resources",
             Self::InteractionReadOnly => "error-interaction-read-only",
             Self::EvidenceRejected => "error-evidence-rejected",
+            Self::MessageNotFound => "error-message-not-found",
             Self::OutcomeUnknown => "error-outcome-unknown",
             Self::Protocol => "error-protocol",
         }

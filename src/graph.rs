@@ -305,6 +305,7 @@ fn normalize(value: GraphMessage, target: &Target, thread_root: Option<&str>) ->
         text_truncated,
         attachment_count: Some(value.attachments.map_or(0, |attachments| attachments.len())),
         images: Vec::new(),
+        reactions: None,
         web_url: value.web_url,
         content_trust: "untrusted",
         image_bytes: Vec::new(),

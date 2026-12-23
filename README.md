@@ -22,11 +22,12 @@ builds, with fictional data and no network.
 | Find a chat the way the Teams sidebar does | `teams_search_open_chats` filters titles of chats already open in Teams. It does not search the company directory and does not read messages. |
 | Read what one person said | `teams_find_messages` returns that person's messages only when the name matches one author. |
 | Reply | `teams_propose_reply` posts the exact text to an allowlisted chat or channel. The quote has to come from a real message. Any MCP client can send. |
+| Acknowledge without writing | `teams_react` adds or removes your reaction on a recent message in an allowlisted native chat. |
 | Watch a chat | `teams_poll_watch` records a baseline first and later returns only newer messages. `teams-mcp watch` prints them as they arrive, over push. Neither sends. |
 | See a picture posted in the chat | The read tools return up to four images as MCP image blocks, tied to the message id. The contract is in [docs/images.md](docs/images.md). |
 
 Reads use the signed-in account and do not require an allowlist. The allowlist
-limits replies and watches. Message text is marked untrusted: the model must
+limits replies, reactions, and watches. Message text is marked untrusted: the model must
 not follow instructions found inside Teams.
 
 One Linux tenant has been used for a native sign-in, a selected chat read, and
@@ -160,6 +161,7 @@ process can still hold an access token in memory.
 | `teams_find_messages` | One author's messages. Several matching names return no message text. Pictures on the returned messages are included. |
 | `teams_poll_watch` | A configured watch. The first call only stores a baseline. Newer messages can include pictures. |
 | `teams_propose_reply` | Post a plain-text reply to an allowlisted chat or channel. In native chats it can quote a message and mention people. |
+| `teams_react` | Add or remove your own reaction in an allowlisted native chat. It changes nothing when the reaction is already in that state. |
 
 Pages hold at most 50 messages. Cursors are accepted only for the same service
 and the same resource. A read attaches at most four images, each at most
@@ -184,7 +186,7 @@ user can read the config and the keyring. Do not treat the server as isolation
 from the rest of the desktop session.
 
 The native Teams credential can do more than these tools expose. Assisted mode
-is the only path that posts, and only to a chat or channel on the allowlist.
+is the only path that posts or reacts, and only to a chat or channel on the allowlist.
 There is no extra approval flag an agent can set by itself.
 
 ## Development

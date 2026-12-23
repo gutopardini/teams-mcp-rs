@@ -86,7 +86,7 @@ async fn demo_server_lists_chat_tools_and_reads_without_an_allowlist() {
         .iter()
         .map(|tool| tool["name"].as_str().unwrap())
         .collect();
-    assert_eq!(names.len(), 13);
+    assert_eq!(names.len(), 14);
     for name in [
         "teams_status",
         "teams_list_teams",
@@ -101,6 +101,7 @@ async fn demo_server_lists_chat_tools_and_reads_without_an_allowlist() {
         "teams_find_messages",
         "teams_poll_watch",
         "teams_propose_reply",
+        "teams_react",
     ] {
         assert!(names.contains(&name), "missing {name}");
     }
@@ -111,7 +112,7 @@ async fn demo_server_lists_chat_tools_and_reads_without_an_allowlist() {
     );
     assert!(tools.iter().all(|tool| {
         let read_only = tool["annotations"]["readOnlyHint"] == true;
-        if tool["name"] == "teams_propose_reply" {
+        if tool["name"] == "teams_propose_reply" || tool["name"] == "teams_react" {
             !read_only
         } else {
             read_only
@@ -294,6 +295,24 @@ async fn demo_server_lists_chat_tools_and_reads_without_an_allowlist() {
     assert_eq!(proposal["result"]["isError"], true);
     assert!(
         proposal["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("interaction_read_only")
+    );
+
+    let reaction = client
+        .call(
+            14,
+            "tools/call",
+            json!({
+                "name": "teams_react",
+                "arguments": {"target": allowed, "message_id": "demo-message-1", "reaction": "like"}
+            }),
+        )
+        .await;
+    assert_eq!(reaction["result"]["isError"], true);
+    assert!(
+        reaction["result"]["content"][0]["text"]
             .as_str()
             .unwrap()
             .contains("interaction_read_only")

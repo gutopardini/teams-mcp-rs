@@ -12,6 +12,7 @@ use crate::{
     config::{Config, Interaction, valid_id},
     error::{AppError, Result},
     locale,
+    reactions::{Reaction, ReactionKind, has_own},
 };
 
 pub const MAX_PAGE_SIZE: u32 = 50;
@@ -81,6 +82,9 @@ pub struct Message {
     pub attachment_count: Option<usize>,
     /// Inline images. Bytes travel as MCP image blocks, not in this JSON value.
     pub images: Vec<MessageImage>,
+    /// None when the backend does not report reactions.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reactions: Option<Vec<Reaction>>,
     pub web_url: Option<String>,
     pub content_trust: &'static str,
     #[serde(skip)]
@@ -206,6 +210,31 @@ pub struct Mention {
     pub text: String,
     #[schemars(description = "author.id of a fetched message, such as 8:orgid:<uuid>")]
     pub user_id: String,
+}
+
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReactRequest {
+    pub target: Target,
+    #[schemars(description = "ID of a message fetched from this chat")]
+    pub message_id: String,
+    pub reaction: ReactionKind,
+    #[serde(default)]
+    #[schemars(description = "Take back this reaction instead of adding it. Defaults to false.")]
+    pub remove: bool,
+}
+
+/// The message is returned so the caller can see what it reacted to.
+#[derive(Clone, Debug, Serialize)]
+pub struct ReactOutcome {
+    /// Whether the signed-in account now holds this reaction.
+    pub reacted: bool,
+    /// False when the reaction was already in the requested state.
+    pub changed: bool,
+    pub reaction: ReactionKind,
+    pub destination_label: String,
+    pub message: Message,
+    pub notice: String,
 }
 
 /// The message a reply is attached to, taken from the fetched page.
@@ -392,6 +421,21 @@ pub trait MessageSource: Send + Sync {
     /// Whether [`Self::send_text`] can attach a quote and mentions.
     fn supports_quotes(&self) -> bool {
         false
+    }
+
+    fn supports_reactions(&self, _target: &Target) -> bool {
+        false
+    }
+
+    /// Adds or removes the signed-in account's own reaction.
+    async fn set_reaction(
+        &self,
+        _target: &Target,
+        _message_id: &str,
+        _reaction: ReactionKind,
+        _present: bool,
+    ) -> Result<()> {
+        Err(AppError::UnsupportedOperation)
     }
 
     /// Titles of chats already open in Teams. The default does not invent a directory.
@@ -869,6 +913,64 @@ impl TeamsService {
             .await
     }
 
+    pub async fn react(&self, request: ReactRequest) -> Result<ReactOutcome> {
+        if self.config.interaction != Interaction::Assisted {
+            return Err(AppError::InteractionReadOnly);
+        }
+        self.validate_send(&request.target)?;
+        if !self.source.supports_reactions(&request.target) {
+            return Err(AppError::UnsupportedOperation);
+        }
+        if !valid_id(&request.message_id) {
+            return Err(AppError::InvalidInput);
+        }
+        let message = self
+            .recent_message(&request.target, &request.message_id)
+            .await?
+            .filter(|message| message.deleted != Some(true))
+            .ok_or(AppError::MessageNotFound)?;
+        let present = !request.remove;
+        let changed = has_own(message.reactions.as_deref(), request.reaction) != present;
+        if changed {
+            self.source
+                .set_reaction(&request.target, &message.id, request.reaction, present)
+                .await?;
+        }
+        Ok(ReactOutcome {
+            reacted: present,
+            changed,
+            reaction: request.reaction,
+            destination_label: self.destination_label(&request.target),
+            message,
+            notice: locale::text_for(&self.config.language, "notice-reacted"),
+        })
+    }
+
+    /// Looks for one message in the same three pages that reply evidence uses.
+    async fn recent_message(&self, target: &Target, id: &str) -> Result<Option<Message>> {
+        let mut cursor = None;
+        for _ in 0..3 {
+            let page = self
+                .read_messages(
+                    MessagesRequest {
+                        target: target.clone(),
+                        limit: Some(25),
+                        cursor,
+                    },
+                    false,
+                )
+                .await?;
+            if let Some(message) = page.messages.into_iter().find(|message| message.id == id) {
+                return Ok(Some(message));
+            }
+            cursor = page.next_cursor;
+            if cursor.is_none() {
+                break;
+            }
+        }
+        Ok(None)
+    }
+
     pub async fn poll(&self, request: PollRequest) -> Result<PollOutcome> {
         self.poll_watch(request, true).await
     }
@@ -1138,7 +1240,7 @@ impl TeamsService {
         Ok(limit)
     }
 
-    /// Replies stay on the configured allowlist.
+    /// Replies and reactions stay on the configured allowlist.
     fn validate_send(&self, target: &Target) -> Result<()> {
         self.validate_read(target, Some(1), None)?;
         let allowed = match target {
@@ -1379,6 +1481,7 @@ mod tests {
                     text_truncated: index == 0,
                     attachment_count: Some(0),
                     images: Vec::new(),
+                    reactions: None,
                     web_url: None,
                     content_trust: "untrusted",
                     image_bytes: Vec::new(),
@@ -1475,6 +1578,7 @@ mod tests {
             text_truncated: false,
             attachment_count: Some(0),
             images: Vec::new(),
+            reactions: None,
             web_url: None,
             content_trust: "untrusted",
             image_bytes: Vec::new(),

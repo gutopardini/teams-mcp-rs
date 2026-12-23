@@ -11,8 +11,8 @@ A running process keeps the configuration it loaded at startup.
 
 | `interaction` | What the agent can do |
 | --- | --- |
-| `read_only` | Resolve, read, search, and poll. `teams_propose_reply` is rejected. |
-| `assisted` | The same reads, plus a reply that is posted to an allowlisted chat or channel. |
+| `read_only` | Resolve, read, search, and poll. `teams_propose_reply` and `teams_react` are rejected. |
+| `assisted` | The same reads, plus a reply that is posted to an allowlisted chat or channel, and reactions in allowlisted native chats. |
 
 `read_only` is the default. Assisted Graph sign-in also requests
 `ChatMessage.Send` and, when channels are configured, `ChannelMessage.Send`.
@@ -91,6 +91,33 @@ Two optional fields work in native chats:
   "mentions": [{"text": "Ana Silva", "user_id": "8:orgid:00000000-0000-0000-0000-000000000009"}]
 }
 ```
+
+## Reacting
+
+Call `teams_react` when seeing or agreeing with a message is all there is to
+say. It follows the same rules as a reply: `assisted` mode and a chat on the
+allowlist. It works on the native backend only, and in chats, not channels.
+
+```json
+{
+  "target": {"kind": "chat", "chat_id": "19:fictional-chat@thread.v2"},
+  "message_id": "1793400000001",
+  "reaction": "eyes"
+}
+```
+
+`reaction` is one of `like` 👍, `heart` ❤️, `laugh` 😆, `surprised` 😮, `sad` 🙁,
+`angry` 😠, `eyes` 👀, `check` ✅, `clap` 👏, `thanks` 🙏, `party` 🎉, or
+`rocket` 🚀. Set `remove` to `true` to take your own reaction back.
+
+The message has to be in the latest three pages of 25, and not deleted.
+Otherwise the call returns `message_not_found`. On success, `reacted` says
+whether your reaction is on the message, `changed` is false when it was already
+in that state, and `message` is the one that was found, as it was before the call.
+
+Messages read from native chats carry `reactions`: the name, the count, and
+`mine` when you are one of the people. A reaction outside the list above appears
+under its service key. The Graph backend leaves the field out.
 
 ## Watches
 

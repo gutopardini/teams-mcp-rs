@@ -37,6 +37,7 @@ fn root(target: &Target) -> Message {
         text_truncated: false,
         attachment_count: Some(0),
         images: Vec::new(),
+        reactions: None,
         web_url: None,
         content_trust: "untrusted",
         image_bytes: Vec::new(),

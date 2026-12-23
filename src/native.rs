@@ -1,5 +1,5 @@
 //! Native Teams adapter. Reads are available in every mode. Plain-text sends
-//! exist only for allowlisted chats in assisted mode.
+//! and reactions exist only for allowlisted chats in assisted mode.
 
 use std::{sync::Arc, time::Duration};
 
@@ -20,6 +20,7 @@ use crate::{
     config::valid_id,
     error::{AppError, Result},
     images::{self, ImageBudget},
+    reactions::{self, ReactionKind},
 };
 
 const AUTHZ: &str = "https://teams.microsoft.com/api/authsvc/v1.0/authz";
@@ -818,6 +819,7 @@ fn normalized_message(
         text_truncated: chars.next().is_some(),
         attachment_count: None,
         images: Vec::new(),
+        reactions: None,
         web_url: None,
         content_trust: "untrusted",
         image_bytes: Vec::new(),
@@ -879,9 +881,11 @@ impl MessageSource for NativeSource {
         }
         let mut messages = Vec::new();
         for message in page.messages.into_iter().rev() {
-            if let Some(message) =
+            let reactions = reactions::from_native(message.properties.as_ref(), &self.account_id);
+            if let Some(mut message) =
                 normalized_message(message, target, |src| self.candidate_image_url(src))?
             {
+                message.reactions = Some(reactions);
                 messages.push(message);
             }
         }
@@ -949,6 +953,58 @@ impl MessageSource for NativeSource {
 
     fn supports_quotes(&self) -> bool {
         true
+    }
+
+    fn supports_reactions(&self, target: &Target) -> bool {
+        matches!(target, Target::Chat { .. })
+    }
+
+    async fn set_reaction(
+        &self,
+        target: &Target,
+        message_id: &str,
+        reaction: ReactionKind,
+        present: bool,
+    ) -> Result<()> {
+        let Target::Chat { chat_id } = target else {
+            return Err(AppError::UnsupportedOperation);
+        };
+        if !valid_id(message_id) {
+            return Err(AppError::InvalidInput);
+        }
+        let session = self.session(false).await?;
+        let mut url = Self::messages_url(&session, chat_id)?;
+        url.path_segments_mut()
+            .map_err(|_| AppError::InvalidResponse)?
+            .extend([message_id, "properties"]);
+        url.query_pairs_mut().append_pair("name", "emotions");
+        let mut emotion = serde_json::json!({ "key": reaction.native_key() });
+        let request = if present {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default();
+            emotion["value"] = (now.as_millis() as u64).into();
+            self.client.put(url)
+        } else {
+            self.client.delete(url)
+        };
+        let status = request
+            .header(
+                "Authentication",
+                format!("skypetoken={}", session.token.as_str()),
+            )
+            .json(&serde_json::json!({ "emotions": emotion }))
+            .send()
+            .await
+            .map_err(|_| AppError::OutcomeUnknown)?
+            .status();
+        if status.is_redirection() {
+            return Err(AppError::InvalidResponse);
+        }
+        if !status.is_success() {
+            return Err(AppError::Upstream(status.as_u16()));
+        }
+        Ok(())
     }
 
     async fn send_text(
@@ -1447,6 +1503,104 @@ mod tests {
             .await;
         assert!(matches!(denied, Err(AppError::Forbidden)));
         assert_eq!(calls.load(Ordering::SeqCst), 5);
+        task.abort();
+    }
+
+    #[tokio::test]
+    async fn reactions_change_only_the_requested_message_on_allowlisted_chats() {
+        use crate::backend::ReactRequest;
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}/", listener.local_addr().unwrap());
+        let fixture_base = base.clone();
+        let writes = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let observed = writes.clone();
+        let app = Router::new().fallback(any(move |request: Request| {
+            let base = fixture_base.clone();
+            let observed = observed.clone();
+            async move {
+                let method = request.method().clone();
+                let uri = request.uri().to_string();
+                if uri == "/authz" {
+                    return axum::Json(json!({"tokens":{"skypeToken":"fixture-skype-token","expiresIn":3600},"regionGtms":{"chatService":base}})).into_response();
+                }
+                assert_eq!(request.headers()["authentication"], "skypetoken=fixture-skype-token");
+                if method == Method::GET {
+                    return axum::Json(json!({"messages":[
+                        {"id":"12","messagetype":"Text","content":"","properties":{"deletetime":"9"}},
+                        {"id":"11","messagetype":"Text","content":"Already seen","properties":{"emotions":[
+                            {"key":"1f440_eyes","users":[{"mri":"8:orgid:aaaaaaaa-0000-0000-0000-000000000001"}]}
+                        ]}},
+                        {"id":"10","messagetype":"Text","content":"Deploy finished"}
+                    ]})).into_response();
+                }
+                let body = axum::body::to_bytes(request.into_body(), 4096).await.unwrap();
+                let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+                observed.lock().unwrap().push((method, uri, body));
+                StatusCode::OK.into_response()
+            }
+        }));
+        let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let base = Url::parse(&base).unwrap();
+        let source = Arc::new(NativeSource {
+            auth: Arc::new(FixtureAuth),
+            account_id: "aaaaaaaa-0000-0000-0000-000000000001".into(),
+            client: http_client().unwrap(),
+            authz: base.join("authz").unwrap(),
+            directory: base.join("directory").unwrap(),
+            fixture_origin: Some(base),
+            session: Mutex::new(None),
+        });
+        let mut config = demo_config();
+        config.backend = Backend::NativeTeams;
+        let readonly = TeamsService::new(config.clone(), source.clone());
+        config.interaction = Interaction::Assisted;
+        let service = TeamsService::new(config, source);
+        let ask = |chat: &str, id: &str, reaction, remove| ReactRequest {
+            target: Target::Chat {
+                chat_id: chat.into(),
+            },
+            message_id: id.into(),
+            reaction,
+            remove,
+        };
+        let chat = "19:fictional-chat@thread.v2";
+        let like = ReactionKind::Like;
+        let eyes = ReactionKind::Eyes;
+
+        assert!(matches!(
+            readonly.react(ask(chat, "10", like, false)).await,
+            Err(AppError::InteractionReadOnly)
+        ));
+        assert!(matches!(
+            service.react(ask("19:other-chat@thread.v2", "10", like, false)).await,
+            Err(AppError::Forbidden)
+        ));
+        for missing in ["12", "99"] {
+            assert!(matches!(
+                service.react(ask(chat, missing, like, false)).await,
+                Err(AppError::MessageNotFound)
+            ));
+        }
+        let repeated = service.react(ask(chat, "11", eyes, false)).await.unwrap();
+        assert!(repeated.reacted && !repeated.changed);
+        assert!(writes.lock().unwrap().is_empty());
+
+        let added = service.react(ask(chat, "10", like, false)).await.unwrap();
+        assert!(added.reacted && added.changed);
+        assert_eq!(added.message.text.as_deref(), Some("Deploy finished"));
+        let removed = service.react(ask(chat, "11", eyes, true)).await.unwrap();
+        assert!(!removed.reacted && removed.changed);
+
+        let writes = writes.lock().unwrap();
+        let path = |id: &str| {
+            format!("/v1/users/ME/conversations/19:fictional-chat@thread.v2/messages/{id}/properties?name=emotions")
+        };
+        assert_eq!(writes.len(), 2);
+        assert_eq!((&writes[0].0, &writes[0].1), (&Method::PUT, &path("10")));
+        assert_eq!(writes[0].2["emotions"]["key"], "like");
+        assert!(writes[0].2["emotions"]["value"].as_u64().unwrap() > 0);
+        assert_eq!((&writes[1].0, &writes[1].1), (&Method::DELETE, &path("11")));
+        assert_eq!(writes[1].2, json!({"emotions":{"key":"1f440_eyes"}}));
         task.abort();
     }
 
