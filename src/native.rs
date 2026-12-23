@@ -19,6 +19,7 @@ use crate::{
     },
     config::valid_id,
     error::{AppError, Result},
+    files::{self, Drive, LocalFile},
     images::{self, ImageBudget},
     reactions::{self, ReactionKind},
 };
@@ -28,11 +29,16 @@ const DIRECTORY: &str = "https://teams.microsoft.com/api/csa/api/v1/teams/users/
 const MAX_RESPONSE: usize = 2 * 1024 * 1024;
 const MAX_TEXT: usize = 8_000;
 const MAX_QUOTE_PREVIEW: usize = 160;
+/// Larger chats are refused rather than shared with only some of the people.
+const MAX_FILE_PEOPLE: usize = 50;
 
 #[async_trait]
 trait NativeTokenProvider: Send + Sync {
     async fn token(&self, setup: bool) -> Result<Zeroizing<String>>;
     async fn forget(&self) {}
+    async fn files_token(&self) -> Result<Zeroizing<String>> {
+        Err(AppError::UnsupportedOperation)
+    }
 }
 
 #[async_trait]
@@ -47,6 +53,10 @@ impl NativeTokenProvider for MicrosoftAuth {
 
     async fn forget(&self) {
         self.forget_access_token().await;
+    }
+
+    async fn files_token(&self) -> Result<Zeroizing<String>> {
+        self.files_access_token().await
     }
 }
 
@@ -509,6 +519,103 @@ impl NativeSource {
             .pop_if_empty()
             .extend(["v1", "users", "ME", "conversations", chat_id, "messages"]);
         Ok(url)
+    }
+
+    #[cfg(not(test))]
+    fn drive_base(&self) -> Url {
+        files::graph_base()
+    }
+
+    #[cfg(test)]
+    fn drive_base(&self) -> Url {
+        self.fixture_origin.clone().unwrap_or_else(files::graph_base)
+    }
+
+    /// Object ids of everyone else in the chat.
+    async fn chat_people(&self, session: &NativeSession, chat_id: &str) -> Result<Vec<String>> {
+        if !valid_id(chat_id) {
+            return Err(AppError::InvalidInput);
+        }
+        if let Some(peer) = direct_peer_oid(chat_id, &self.account_id) {
+            return Ok(vec![peer]);
+        }
+        let mut url = session.chat_base.clone();
+        url.path_segments_mut()
+            .map_err(|_| AppError::InvalidResponse)?
+            .pop_if_empty()
+            .extend(["v1", "threads", chat_id, "members"]);
+        url.query_pairs_mut()
+            .append_pair("view", "msnp24Equivalent")
+            .append_pair("pageSize", "100");
+        let response = self.chat_directory_request(url, session).await?;
+        if !response.status().is_success() {
+            return Err(AppError::Upstream(response.status().as_u16()));
+        }
+        let body = bounded_body(response, MAX_RESPONSE).await?;
+        let value: serde_json::Value =
+            serde_json::from_slice(&body).map_err(|_| AppError::InvalidResponse)?;
+        let own = self.account_id.to_ascii_lowercase();
+        let mut people: Vec<String> = value
+            .get("members")
+            .or_else(|| value.get("value"))
+            .and_then(serde_json::Value::as_array)
+            .ok_or(AppError::InvalidResponse)?
+            .iter()
+            .filter_map(|member| member.get("id").or_else(|| member.get("mri"))?.as_str())
+            .filter_map(|mri| mri.strip_prefix("8:orgid:"))
+            .map(str::to_ascii_lowercase)
+            .filter(|id| is_guid(id) && *id != own)
+            .collect();
+        people.sort();
+        people.dedup();
+        if people.is_empty() || people.len() > MAX_FILE_PEOPLE {
+            return Err(AppError::UnsupportedOperation);
+        }
+        Ok(people)
+    }
+
+    async fn post_message(
+        &self,
+        session: &NativeSession,
+        chat_id: &str,
+        body: &serde_json::Value,
+        client_message_id: &str,
+    ) -> Result<SendReceipt> {
+        let url = Self::messages_url(session, chat_id)?;
+        let response = self
+            .client
+            .post(url)
+            .header(
+                "Authentication",
+                format!("skypetoken={}", session.token.as_str()),
+            )
+            .json(body)
+            .send()
+            .await
+            .map_err(|_| AppError::OutcomeUnknown)?;
+        let status = response.status();
+        if status.is_redirection() {
+            return Err(AppError::InvalidResponse);
+        }
+        if !status.is_success() {
+            return Err(AppError::Upstream(status.as_u16()));
+        }
+        let location = response
+            .headers()
+            .get(reqwest::header::LOCATION)
+            .and_then(|value| value.to_str().ok())
+            .and_then(location_message_id);
+        let body = bounded_body(response, 64 * 1024).await.unwrap_or_default();
+        let message_id = location.or_else(|| {
+            serde_json::from_slice::<serde_json::Value>(&body)
+                .ok()
+                .and_then(|value| value.get("id").and_then(|id| id.as_str()).map(str::to_owned))
+                .filter(|id| valid_id(id))
+        });
+        Ok(SendReceipt {
+            message_id,
+            client_message_id: client_message_id.to_owned(),
+        })
     }
 
     fn candidate_image_url(&self, value: &str) -> Option<String> {
@@ -1035,41 +1142,60 @@ impl MessageSource for NativeSource {
         if let Some(name) = names.get(&own) {
             body["imdisplayname"] = name.as_str().into();
         }
-        let url = Self::messages_url(&session, chat_id)?;
-        let response = self
-            .client
-            .post(url)
-            .header(
-                "Authentication",
-                format!("skypetoken={}", session.token.as_str()),
-            )
-            .json(&body)
-            .send()
+        self.post_message(&session, chat_id, &body, client_message_id).await
+    }
+
+    fn supports_files(&self, target: &Target) -> bool {
+        matches!(target, Target::Chat { .. })
+    }
+
+    async fn share_file(
+        &self,
+        target: &Target,
+        file: LocalFile,
+        text: Option<&str>,
+        client_message_id: &str,
+    ) -> Result<(String, SendReceipt)> {
+        let Target::Chat { chat_id } = target else {
+            return Err(AppError::UnsupportedOperation);
+        };
+        let session = self.session(false).await?;
+        let people = self.chat_people(&session, chat_id).await?;
+        let own = self.account_id.to_ascii_lowercase();
+        let names = self
+            .peer_names(&session, std::slice::from_ref(&own))
             .await
-            .map_err(|_| AppError::OutcomeUnknown)?;
-        let status = response.status();
-        if status.is_redirection() {
-            return Err(AppError::InvalidResponse);
-        }
-        if !status.is_success() {
-            return Err(AppError::Upstream(status.as_u16()));
-        }
-        let location = response
-            .headers()
-            .get(reqwest::header::LOCATION)
-            .and_then(|value| value.to_str().ok())
-            .and_then(location_message_id);
-        let body = bounded_body(response, 64 * 1024).await.unwrap_or_default();
-        let message_id = location.or_else(|| {
-            serde_json::from_slice::<serde_json::Value>(&body)
-                .ok()
-                .and_then(|value| value.get("id").and_then(|id| id.as_str()).map(str::to_owned))
-                .filter(|id| valid_id(id))
+            .unwrap_or_default();
+        let token = self.auth.files_token().await?;
+        let drive = Drive {
+            client: &self.client,
+            token: token.as_str(),
+            base: self.drive_base(),
+        };
+        let shared = drive.share(file, &people).await?;
+        let mut body = serde_json::json!({
+            "content": format!("<p>{}</p>", linked_html(text.unwrap_or(&shared.name))),
+            "messagetype": "RichText/Html",
+            "contenttype": "text",
+            "clientmessageid": client_message_id,
+            "properties": {"files": files::files_property(&shared)},
         });
-        Ok(SendReceipt {
-            message_id,
-            client_message_id: client_message_id.to_owned(),
-        })
+        if let Some(name) = names.get(&own) {
+            body["imdisplayname"] = name.as_str().into();
+        }
+        match self
+            .post_message(&session, chat_id, &body, client_message_id)
+            .await
+        {
+            Ok(receipt) => Ok((shared.name, receipt)),
+            Err(error) => {
+                // Teams refused the message, so nobody can be using the file.
+                if matches!(error, AppError::Upstream(400..=499)) {
+                    drive.discard(&shared.item_id).await;
+                }
+                Err(error)
+            }
+        }
     }
 }
 
@@ -1219,6 +1345,10 @@ mod tests {
     impl NativeTokenProvider for FixtureAuth {
         async fn token(&self, _setup: bool) -> Result<Zeroizing<String>> {
             Ok(Zeroizing::new("fixture-teams-token".into()))
+        }
+
+        async fn files_token(&self) -> Result<Zeroizing<String>> {
+            Ok(Zeroizing::new("fixture-files-token".into()))
         }
     }
 
@@ -1601,6 +1731,122 @@ mod tests {
         assert!(writes[0].2["emotions"]["value"].as_u64().unwrap() > 0);
         assert_eq!((&writes[1].0, &writes[1].1), (&Method::DELETE, &path("11")));
         assert_eq!(writes[1].2, json!({"emotions":{"key":"1f440_eyes"}}));
+        task.abort();
+    }
+
+    #[tokio::test]
+    async fn a_shared_file_reaches_only_the_people_in_the_chat() {
+        use crate::backend::ShareFileRequest;
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}/", listener.local_addr().unwrap());
+        let fixture_base = base.clone();
+        let writes = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let observed = writes.clone();
+        let app = Router::new().fallback(any(move |request: Request| {
+            let base = fixture_base.clone();
+            let observed = observed.clone();
+            async move {
+                let method = request.method().clone();
+                let path = percent_decode_str(request.uri().path()).decode_utf8().unwrap().into_owned();
+                let headers = request.headers().clone();
+                if path == "/authz" {
+                    return axum::Json(json!({"tokens":{"skypeToken":"fixture-skype-token","expiresIn":3600},"regionGtms":{"chatService":base}})).into_response();
+                }
+                if path == "/session" {
+                    assert!(!headers.contains_key("authorization"));
+                } else if path.starts_with("/me/drive/") {
+                    assert_eq!(headers["authorization"], "Bearer fixture-files-token");
+                } else {
+                    assert_eq!(headers["authentication"], "skypetoken=fixture-skype-token");
+                }
+                if path == "/v1/threads/19:fictional-chat@thread.v2/members" {
+                    return axum::Json(json!({"members":[
+                        {"id":"8:orgid:aaaaaaaa-0000-0000-0000-000000000001"},
+                        {"id":"8:orgid:bbbbbbbb-0000-0000-0000-000000000002"},
+                        {"id":"28:fictional-bot"}
+                    ]})).into_response();
+                }
+                if method == Method::GET && path == "/me/drive/items/item-1" {
+                    return axum::Json(json!({"id":"item-1","name":"notes 1.zip","eTag":"\"{CCCCCCCC-0000-4000-8000-000000000003},1\"","webDavUrl":format!("{base}personal/ana/Documents/notes%201.zip")})).into_response();
+                }
+                let query = request.uri().query().unwrap_or("").to_owned();
+                let range = headers.get("content-range").map(|v| v.to_str().unwrap().to_owned());
+                let body = axum::body::to_bytes(request.into_body(), 8 * 1024 * 1024).await.unwrap();
+                let json_body = serde_json::from_slice(&body).unwrap_or(json!(body.len()));
+                observed.lock().unwrap().push((format!("{method} {path}"), json_body));
+                if path.ends_with("/content") {
+                    assert!(query.contains("rename"));
+                    return axum::Json(json!({"id":"item-1"})).into_response();
+                }
+                if path.ends_with("/createUploadSession") {
+                    return axum::Json(json!({"uploadUrl":format!("{base}session")})).into_response();
+                }
+                if path == "/session" {
+                    return match range.unwrap().as_str() {
+                        "bytes 0-5242879/6000000" => (StatusCode::ACCEPTED, "{}").into_response(),
+                        "bytes 5242880-5999999/6000000" => axum::Json(json!({"id":"item-1"})).into_response(),
+                        other => panic!("{other}"),
+                    };
+                }
+                if path.ends_with("/createLink") {
+                    return axum::Json(json!({"id":"share-1","link":{"webUrl":format!("{base}share")}})).into_response();
+                }
+                (StatusCode::CREATED, [("location", "/messages/1793400000009")]).into_response()
+            }
+        }));
+        let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let base = Url::parse(&base).unwrap();
+        let source = Arc::new(NativeSource {
+            auth: Arc::new(FixtureAuth),
+            account_id: "aaaaaaaa-0000-0000-0000-000000000001".into(),
+            client: http_client().unwrap(),
+            authz: base.join("authz").unwrap(),
+            directory: base.join("directory").unwrap(),
+            fixture_origin: Some(base),
+            session: Mutex::new(None),
+        });
+        let folder = std::env::temp_dir().join(format!("teams-mcp-share-{}", uuid::Uuid::from_u128(rand::random())));
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::write(folder.join("notes.zip"), "zip").unwrap();
+        std::fs::write(folder.join("large.bin"), vec![0; 6_000_000]).unwrap();
+        let mut config = demo_config();
+        config.backend = Backend::NativeTeams;
+        config.file_folders = vec![folder.clone()];
+        let readonly = TeamsService::new(config.clone(), source.clone());
+        config.interaction = Interaction::Assisted;
+        let service = TeamsService::new(config.clone(), source.clone());
+        config.file_folders.clear();
+        let closed = TeamsService::new(config, source);
+        let ask = |chat: &str, name: &str| ShareFileRequest {
+            target: Target::Chat { chat_id: chat.into() },
+            path: folder.join(name).to_str().unwrap().into(),
+            text: Some("See <this>".into()),
+        };
+        let chat = "19:fictional-chat@thread.v2";
+        assert!(matches!(readonly.share_file(ask(chat, "notes.zip")).await, Err(AppError::InteractionReadOnly)));
+        assert!(matches!(service.share_file(ask("19:other@thread.v2", "notes.zip")).await, Err(AppError::Forbidden)));
+        assert!(matches!(closed.share_file(ask(chat, "notes.zip")).await, Err(AppError::FileRejected)));
+        assert!(writes.lock().unwrap().is_empty());
+
+        let sent = service.share_file(ask(chat, "notes.zip")).await.unwrap();
+        assert_eq!(sent.file_name, "notes 1.zip");
+        assert_eq!(sent.message_id.as_deref(), Some("1793400000009"));
+        {
+            let mut writes = writes.lock().unwrap();
+            assert_eq!(writes.len(), 3);
+            assert_eq!(writes[0].0, "PUT /me/drive/root:/Microsoft Teams Chat Files/notes.zip:/content");
+            assert_eq!(writes[1].0, "POST /me/drive/items/item-1/createLink");
+            assert_eq!(writes[1].1, json!({"type":"view","scope":"users","recipients":[{"objectId":"bbbbbbbb-0000-0000-0000-000000000002"}]}));
+            assert_eq!(writes[2].1["content"], "<p>See &lt;this&gt;</p>");
+            let files: serde_json::Value = serde_json::from_str(writes[2].1["properties"]["files"].as_str().unwrap()).unwrap();
+            assert_eq!(files[0]["id"], "cccccccc-0000-4000-8000-000000000003");
+            assert_eq!(files[0]["fileName"], "notes 1.zip");
+            assert_eq!(files[0]["fileInfo"]["shareId"], "share-1");
+            writes.clear();
+        }
+        service.share_file(ask(chat, "large.bin")).await.unwrap();
+        assert_eq!(writes.lock().unwrap().len(), 5);
+        std::fs::remove_dir_all(folder).unwrap();
         task.abort();
     }
 

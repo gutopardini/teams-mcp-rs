@@ -11,6 +11,7 @@ use uuid::Uuid;
 use crate::{
     config::{Config, Interaction, valid_id},
     error::{AppError, Result},
+    files::{self, LocalFile},
     locale,
     reactions::{Reaction, ReactionKind, has_own},
 };
@@ -224,6 +225,28 @@ pub struct ReactRequest {
     pub remove: bool,
 }
 
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ShareFileRequest {
+    pub target: Target,
+    #[schemars(description = "Absolute path of one local file inside a folder listed in file_folders")]
+    pub path: String,
+    #[serde(default)]
+    #[schemars(description = "Optional plain text shown with the file. Defaults to the file name.")]
+    pub text: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct ShareFileOutcome {
+    pub sent: bool,
+    pub destination_label: String,
+    /// OneDrive may have renamed the file to keep an existing one.
+    pub file_name: String,
+    pub size_bytes: usize,
+    pub message_id: Option<String>,
+    pub notice: String,
+}
+
 /// The message is returned so the caller can see what it reacted to.
 #[derive(Clone, Debug, Serialize)]
 pub struct ReactOutcome {
@@ -435,6 +458,22 @@ pub trait MessageSource: Send + Sync {
         _reaction: ReactionKind,
         _present: bool,
     ) -> Result<()> {
+        Err(AppError::UnsupportedOperation)
+    }
+
+    fn supports_files(&self, _target: &Target) -> bool {
+        false
+    }
+
+    /// Uploads the file, lets the people in the chat read it, and posts it.
+    /// Returns the final file name.
+    async fn share_file(
+        &self,
+        _target: &Target,
+        _file: LocalFile,
+        _text: Option<&str>,
+        _client_message_id: &str,
+    ) -> Result<(String, SendReceipt)> {
         Err(AppError::UnsupportedOperation)
     }
 
@@ -911,6 +950,34 @@ impl TeamsService {
         self.source
             .send_text(prepared, &client_message_id)
             .await
+    }
+
+    pub async fn share_file(&self, request: ShareFileRequest) -> Result<ShareFileOutcome> {
+        if self.config.interaction != Interaction::Assisted {
+            return Err(AppError::InteractionReadOnly);
+        }
+        self.validate_send(&request.target)?;
+        if !self.source.supports_files(&request.target) {
+            return Err(AppError::UnsupportedOperation);
+        }
+        let text = request.text.as_deref().map(str::trim).filter(|text| !text.is_empty());
+        if text.is_some_and(|text| text.chars().count() > 4_000 || !plain_reply_text(text)) {
+            return Err(AppError::InvalidInput);
+        }
+        let file = files::read_local(&self.config.file_folders, &request.path).await?;
+        let size_bytes = file.bytes.len();
+        let (file_name, receipt) = self
+            .source
+            .share_file(&request.target, file, text, &new_client_message_id())
+            .await?;
+        Ok(ShareFileOutcome {
+            sent: true,
+            destination_label: self.destination_label(&request.target),
+            file_name,
+            size_bytes,
+            message_id: receipt.message_id,
+            notice: locale::text_for(&self.config.language, "notice-file-shared"),
+        })
     }
 
     pub async fn react(&self, request: ReactRequest) -> Result<ReactOutcome> {

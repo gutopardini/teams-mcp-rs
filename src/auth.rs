@@ -26,6 +26,7 @@ use crate::{
 
 const AUTHORITY: &str = "https://login.microsoftonline.com/";
 const GRAPH_ME: &str = "https://graph.microsoft.com/v1.0/me?$select=id";
+const FILES_SCOPE: &str = "openid profile offline_access https://graph.microsoft.com/.default";
 const MAX_AUTH_RESPONSE: usize = 64 * 1024;
 const NATIVE_REDIRECT: &str = "https://login.microsoftonline.com/common/oauth2/nativeclient";
 
@@ -192,6 +193,7 @@ pub struct MicrosoftAuth {
     authority: Url,
     graph_me: Url,
     cached: Mutex<Option<CachedToken>>,
+    files: Mutex<Option<CachedToken>>,
 }
 
 #[derive(Deserialize)]
@@ -297,6 +299,7 @@ impl MicrosoftAuth {
             authority: Url::parse(AUTHORITY).expect("valid fixed authority"),
             graph_me: Url::parse(GRAPH_ME).expect("valid fixed Graph profile URL"),
             cached: Mutex::new(None),
+            files: Mutex::new(None),
         })
     }
 
@@ -489,6 +492,7 @@ impl MicrosoftAuth {
     pub async fn logout(&self) -> Result<()> {
         self.store.clear(&self.config.identity).await?;
         *self.cached.lock().await = None;
+        *self.files.lock().await = None;
         Ok(())
     }
 
@@ -705,7 +709,24 @@ impl MicrosoftAuth {
     }
 
     async fn access_token_for(&self, bootstrap_chat: bool) -> Result<Zeroizing<String>> {
-        let mut cached = self.cached.lock().await;
+        let scope = self.config.scopes_for_login(bootstrap_chat)?.join(" ");
+        self.refreshed_token(&self.cached, &scope).await
+    }
+
+    /// OneDrive access for the native backend, from the same sign-in.
+    pub(crate) async fn files_access_token(&self) -> Result<Zeroizing<String>> {
+        if self.config.backend != Backend::NativeTeams {
+            return Err(AppError::UnsupportedOperation);
+        }
+        self.refreshed_token(&self.files, FILES_SCOPE).await
+    }
+
+    async fn refreshed_token(
+        &self,
+        cache: &Mutex<Option<CachedToken>>,
+        scope: &str,
+    ) -> Result<Zeroizing<String>> {
+        let mut cached = cache.lock().await;
         if let Some(token) = cached
             .as_ref()
             .filter(|token| token.expires_at > Instant::now())
@@ -714,7 +735,6 @@ impl MicrosoftAuth {
         }
         let refresh = self.store.load(&self.config.identity).await?;
         let client_id = self.config.identity.client_id.to_string();
-        let scope = self.config.scopes_for_login(bootstrap_chat)?.join(" ");
         let response = self
             .client
             .post(self.endpoint("token")?)
@@ -722,7 +742,7 @@ impl MicrosoftAuth {
                 ("client_id", client_id.as_str()),
                 ("grant_type", "refresh_token"),
                 ("refresh_token", refresh.as_str()),
-                ("scope", scope.as_str()),
+                ("scope", scope),
             ])
             .send()
             .await
@@ -869,6 +889,7 @@ mod tests {
             authority: Url::parse(&base).unwrap(),
             graph_me: Url::parse(&format!("{base}me")).unwrap(),
             cached: Mutex::new(None),
+            files: Mutex::new(None),
         };
         (auth, store, token_calls, profile_calls, task)
     }

@@ -14,6 +14,7 @@ describes configuration, session handling, and errors.
 | `src/graph.rs` | Read-only Microsoft Graph requests, validated pagination, bounded responses, and message normalization. |
 | `src/native.rs` | Native Teams session exchange, local chat discovery, bounded text and inline-image chat reads, and validated regional service URLs and cursors. |
 | `src/push.rs` | Teams push connection behind `teams-mcp watch`: negotiation, chat registration, acknowledgements, and reconnection. |
+| `src/files.rs` | Reads a file from the configured folders, uploads it to OneDrive, and grants read access to the people in the chat. |
 | `src/reactions.rs` | Reaction names, native service keys, and reading reactions from message properties. |
 | `src/images.rs` | Image URL checks, hosted-content ids, and image signature classification. |
 | `src/backend.rs` | Shared message models, access-policy checks before backend calls, thread reads, and bounded local search. |

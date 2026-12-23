@@ -4,6 +4,7 @@ pub mod backend;
 pub mod config;
 pub mod demo;
 pub mod error;
+pub mod files;
 pub mod graph;
 pub mod images;
 pub mod locale;

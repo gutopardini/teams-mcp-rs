@@ -1,4 +1,7 @@
-use std::{collections::HashSet, path::Path};
+use std::{
+    collections::HashSet,
+    path::{Path, PathBuf},
+};
 
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -22,6 +25,9 @@ pub struct Config {
     pub chats: Vec<Chat>,
     #[serde(default)]
     pub watches: Vec<Watch>,
+    /// Folders whose files may be shared. Empty means no file can leave.
+    #[serde(default)]
+    pub file_folders: Vec<PathBuf>,
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
@@ -114,6 +120,14 @@ impl Config {
             {
                 return Err(AppError::InvalidConfig);
             }
+        }
+        // The root folder would allow every file.
+        if self
+            .file_folders
+            .iter()
+            .any(|folder| !folder.is_absolute() || folder.parent().is_none())
+        {
+            return Err(AppError::InvalidConfig);
         }
         if self.watches.len() > 8 {
             return Err(AppError::InvalidConfig);

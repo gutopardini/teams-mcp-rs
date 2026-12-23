@@ -8,6 +8,9 @@ backend = "graph"
 # file. Any MCP client can send. Restart the server after changing this.
 # Graph assisted mode also requests send scopes at login.
 interaction = "read_only"
+# Folders whose files teams_share_file may post in assisted native mode.
+# Without this line no file can be shared.
+# file_folders = ["/home/example/Teams outbox"]
 
 [identity]
 tenant_id = "00000000-0000-0000-0000-000000000001"

@@ -50,6 +50,8 @@ pub enum AppError {
     EvidenceRejected,
     #[error("The message was not found in the fetched messages")]
     MessageNotFound,
+    #[error("The file is outside the configured folders or cannot be shared")]
+    FileRejected,
     #[error("The send result is unknown and was not retried")]
     OutcomeUnknown,
     #[error("The MCP transport failed")]
@@ -82,6 +84,7 @@ impl AppError {
             Self::InteractionReadOnly => "interaction_read_only",
             Self::EvidenceRejected => "evidence_rejected",
             Self::MessageNotFound => "message_not_found",
+            Self::FileRejected => "file_rejected",
             Self::OutcomeUnknown => "outcome_unknown",
             Self::Protocol => "protocol_error",
         }
@@ -112,6 +115,7 @@ impl AppError {
             Self::InteractionReadOnly => "error-interaction-read-only",
             Self::EvidenceRejected => "error-evidence-rejected",
             Self::MessageNotFound => "error-message-not-found",
+            Self::FileRejected => "error-file-rejected",
             Self::OutcomeUnknown => "error-outcome-unknown",
             Self::Protocol => "error-protocol",
         }

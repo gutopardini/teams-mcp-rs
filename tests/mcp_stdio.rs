@@ -86,7 +86,7 @@ async fn demo_server_lists_chat_tools_and_reads_without_an_allowlist() {
         .iter()
         .map(|tool| tool["name"].as_str().unwrap())
         .collect();
-    assert_eq!(names.len(), 14);
+    assert_eq!(names.len(), 15);
     for name in [
         "teams_status",
         "teams_list_teams",
@@ -102,6 +102,7 @@ async fn demo_server_lists_chat_tools_and_reads_without_an_allowlist() {
         "teams_poll_watch",
         "teams_propose_reply",
         "teams_react",
+        "teams_share_file",
     ] {
         assert!(names.contains(&name), "missing {name}");
     }
@@ -112,7 +113,9 @@ async fn demo_server_lists_chat_tools_and_reads_without_an_allowlist() {
     );
     assert!(tools.iter().all(|tool| {
         let read_only = tool["annotations"]["readOnlyHint"] == true;
-        if tool["name"] == "teams_propose_reply" || tool["name"] == "teams_react" {
+        if ["teams_propose_reply", "teams_react", "teams_share_file"]
+            .contains(&tool["name"].as_str().unwrap())
+        {
             !read_only
         } else {
             read_only

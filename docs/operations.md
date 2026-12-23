@@ -144,6 +144,7 @@ or tokens for diagnosis.
 | `interaction_read_only` | A reply or reaction was requested while `interaction` is `read_only`. Set `assisted` and restart the server. |
 | `evidence_rejected` | A cited message was not in the fetched pages, or the excerpt is not contained in that message. |
 | `message_not_found` | The message to react to is deleted or is not in the three latest pages of the chat. |
+| `file_rejected` | The file is outside `file_folders`, hidden, empty, over 100 MiB, or unreadable. Move it or change the folders and restart. |
 | `outcome_unknown` | A send or reaction did not return a definitive result. Check Teams before trying again. The server does not retry it. |
 | `protocol_error` | The MCP stdio transport failed. Check the client launch command and keep stdout reserved for MCP traffic. |
 

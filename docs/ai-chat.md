@@ -11,7 +11,7 @@ A running process keeps the configuration it loaded at startup.
 
 | `interaction` | What the agent can do |
 | --- | --- |
-| `read_only` | Resolve, read, search, and poll. `teams_propose_reply` and `teams_react` are rejected. |
+| `read_only` | Resolve, read, search, and poll. `teams_propose_reply`, `teams_react`, and `teams_share_file` are rejected. |
 | `assisted` | The same reads, plus a reply that is posted to an allowlisted chat or channel, and reactions in allowlisted native chats. |
 
 `read_only` is the default. Assisted Graph sign-in also requests
@@ -91,6 +91,27 @@ Two optional fields work in native chats:
   "mentions": [{"text": "Ana Silva", "user_id": "8:orgid:00000000-0000-0000-0000-000000000009"}]
 }
 ```
+
+## Sharing a file
+
+Call `teams_share_file` only for a file the user asked to share. It works on the
+native backend, in allowlisted chats, and only for files in `file_folders`.
+
+```json
+{
+  "target": { "kind": "chat", "chat_id": "19:fictional-chat@thread.v2" },
+  "path": "/home/example/Teams outbox/notes.zip",
+  "text": "Here are the notes."
+}
+```
+
+The file goes to "Microsoft Teams Chat Files" in the user's OneDrive. An older
+file with the same name is kept and the new one is renamed, so use the returned
+`file_name`. The people in the chat get read access; nobody else does. A group
+with more than 50 other people is refused. Files are limited to 100 MiB.
+
+`file_rejected` means the path is outside the folders, hidden, empty, or too
+large. After `outcome_unknown`, check Teams before trying again.
 
 ## Reacting
 
