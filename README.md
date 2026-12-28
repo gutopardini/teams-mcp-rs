@@ -161,7 +161,7 @@ process can still hold an access token in memory.
 | `teams_search_open_chats` | Title filter of chats already open in Teams. Several matches, or an incomplete list, means no selection. |
 | `teams_find_messages` | One author's messages. Several matching names return no message text. Pictures on the returned messages are included. |
 | `teams_poll_watch` | A configured watch. The first call only stores a baseline. Newer messages can include pictures. |
-| `teams_propose_reply` | Post a plain-text reply to an allowlisted chat or channel. In native chats it can quote a message and mention people. |
+| `teams_propose_reply` | Post a plain-text reply to an allowlisted chat or channel. In native chats it can quote a message and mention people, or everyone in the chat. |
 | `teams_react` | Add or remove your own reaction in an allowlisted native chat. It changes nothing when the reaction is already in that state. |
 | `teams_share_file` | Upload one file from `file_folders` to your OneDrive, give the people in the chat read access, and post it. Native chats only. |
 

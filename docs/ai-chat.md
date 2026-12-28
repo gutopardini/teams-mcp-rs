@@ -81,7 +81,10 @@ Two optional fields work in native chats:
   `evidence`.
 - `mentions` turns names in the text into notifications. Each item has the
   `text` as written in the reply and the person's `user_id`, which is the
-  `author.id` of a fetched message.
+  `author.id` of a fetched message. To notify everyone in a group chat, use the
+  target `chat_id` as `user_id`, once per reply, with text such as `@everyone`.
+  Do this only when the user asked to notify the whole chat. One-to-one chats
+  and channels are refused.
 
 ```json
 {

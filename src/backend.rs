@@ -200,7 +200,7 @@ pub struct ProposeReplyRequest {
     #[schemars(description = "Show the reply as a Teams quote of this message. It must also be one of the evidence message IDs. Native chats only.")]
     pub quote_message_id: Option<String>,
     #[serde(default)]
-    #[schemars(description = "People to notify, at most five. Native chats only.")]
+    #[schemars(description = "People to notify, or everyone in the chat. At most five. Native chats only.")]
     pub mentions: Vec<Mention>,
 }
 
@@ -209,7 +209,7 @@ pub struct ProposeReplyRequest {
 pub struct Mention {
     #[schemars(description = "Name exactly as it appears in the reply text. Its first occurrence becomes the mention.")]
     pub text: String,
-    #[schemars(description = "author.id of a fetched message, such as 8:orgid:<uuid>")]
+    #[schemars(description = "author.id of a fetched message, such as 8:orgid:<uuid>. To notify everyone in a group chat, use the target chat_id itself, once, with text such as @everyone. Do this only when the user asked to notify the whole chat.")]
     pub user_id: String,
 }
 
@@ -857,7 +857,7 @@ impl TeamsService {
         {
             return Err(AppError::UnsupportedOperation);
         }
-        if mention_ranges(text, &request.mentions).is_none()
+        if mention_ranges(&request.target, text, &request.mentions).is_none()
             || request.quote_message_id.as_ref().is_some_and(|id| {
                 !request.evidence.iter().any(|cite| &cite.message_id == id)
             })
@@ -1432,8 +1432,10 @@ fn quoted(message: &Message, body: &str) -> Result<Quote> {
 }
 
 /// Byte ranges of each mention in the text, in text order, with its index.
-/// None when a name is missing, repeated, overlapping, or has no person id.
+/// None when a name is missing, repeated, or overlapping, or when its id is
+/// neither a person nor the target group chat, which stands for everyone once.
 pub(crate) fn mention_ranges(
+    target: &Target,
     text: &str,
     mentions: &[Mention],
 ) -> Option<Vec<(std::ops::Range<usize>, usize)>> {
@@ -1441,9 +1443,13 @@ pub(crate) fn mention_ranges(
         return None;
     }
     let mut ranges = Vec::new();
+    let mut everyone = false;
     for (index, mention) in mentions.iter().enumerate() {
-        let person = mention.user_id.strip_prefix("8:orgid:")?;
-        if person.len() != 36 || Uuid::parse_str(person).is_err() || mention.text.trim().is_empty() {
+        let known = match mention.user_id.strip_prefix("8:orgid:") {
+            Some(person) => person.len() == 36 && Uuid::parse_str(person).is_ok(),
+            None => !std::mem::replace(&mut everyone, true) && is_target_group(target, &mention.user_id),
+        };
+        if !known || mention.text.trim().is_empty() {
             return None;
         }
         let start = text.find(&mention.text)?;
@@ -1454,6 +1460,14 @@ pub(crate) fn mention_ranges(
         .windows(2)
         .all(|pair| pair[0].0.end <= pair[1].0.start)
         .then_some(ranges)
+}
+
+fn is_target_group(target: &Target, id: &str) -> bool {
+    matches!(target, Target::Chat { chat_id } if chat_id == id)
+        && id
+            .strip_prefix("19:")
+            .and_then(|rest| rest.strip_suffix("@thread.v2"))
+            .is_some_and(|name| !name.is_empty())
 }
 
 fn plain_reply_text(text: &str) -> bool {
@@ -1657,6 +1671,7 @@ mod tests {
     struct Scripted {
         messages: Vec<Message>,
         sends: Arc<AtomicUsize>,
+        quotes: bool,
     }
 
     #[async_trait]
@@ -1692,6 +1707,10 @@ mod tests {
 
         fn supports_send(&self, target: &Target) -> bool {
             matches!(target, Target::Chat { .. })
+        }
+
+        fn supports_quotes(&self) -> bool {
+            self.quotes
         }
 
         async fn send_text(
@@ -1745,6 +1764,7 @@ mod tests {
                     sample("2", "Ana Costa", "I left a comment.", "2026-01-01T11:00:00Z"),
                 ],
                 sends: Arc::new(AtomicUsize::new(0)),
+                quotes: false,
             }),
         );
         let ambiguous = service
@@ -1790,6 +1810,7 @@ mod tests {
                 "2026-01-01T10:00:00Z",
             )],
             sends: sends.clone(),
+            quotes: false,
         });
         let readonly = TeamsService::new(demo_config(), source.clone());
         let request = ProposeReplyRequest {
@@ -1840,6 +1861,61 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn prepare_accepts_an_everyone_mention_only_for_the_target_group_chat() {
+        let group = "19:fictional-chat@thread.v2";
+        let direct = "19:aaaaaaaa-0000-0000-0000-000000000001_bbbbbbbb-0000-0000-0000-000000000002@unq.gbl.spaces";
+        let mut config = demo_config();
+        config.interaction = Interaction::Assisted;
+        for id in [direct, "19:@thread.v2"] {
+            let mut chat = config.chats[0].clone();
+            chat.chat_id = id.into();
+            config.chats.push(chat);
+        }
+        let service = TeamsService::new(
+            config,
+            Arc::new(Scripted {
+                messages: vec![sample("1", "Ana Silva", "Please review the patch.", "2026-01-01T10:00:00Z")],
+                sends: Arc::new(AtomicUsize::new(0)),
+                quotes: true,
+            }),
+        );
+        let request = |chat_id: &str, excerpt: &str, mentions: &[(&str, &str)]| ProposeReplyRequest {
+            target: Target::Chat { chat_id: chat_id.into() },
+            text: "Hi @everyone and @all".into(),
+            evidence: vec![EvidenceCite { message_id: "1".into(), excerpt: excerpt.into() }],
+            quote_message_id: None,
+            mentions: mentions
+                .iter()
+                .map(|(text, id)| Mention { text: (*text).into(), user_id: (*id).into() })
+                .collect(),
+        };
+        let accepted = service
+            .prepare_reply(request(group, "review the patch", &[("@everyone", group)]))
+            .await
+            .unwrap();
+        assert_eq!(accepted.mentions[0].user_id, group);
+        // The excerpt is false, so InvalidInput shows that the mention is
+        // rejected before any message is fetched.
+        for (target, mentions) in [
+            (group, vec![("@everyone", "19:another@thread.v2")]),
+            (group, vec![("@everyone", group), ("@all", group)]),
+            (direct, vec![("@everyone", direct)]),
+            ("19:@thread.v2", vec![("@everyone", "19:@thread.v2")]),
+        ] {
+            let rejected = service.prepare_reply(request(target, "this was not said", &mentions)).await;
+            assert!(matches!(rejected, Err(AppError::InvalidInput)), "{target} {mentions:?}");
+        }
+    }
+
+    #[test]
+    fn everyone_cannot_be_mentioned_in_a_channel() {
+        let id = "19:fictional-channel@thread.v2";
+        let target = Target::Channel { team_id: "fictional-team".into(), channel_id: id.into() };
+        let mentions = [Mention { text: "@everyone".into(), user_id: id.into() }];
+        assert!(mention_ranges(&target, "Hi @everyone", &mentions).is_none());
+    }
+
+    #[tokio::test]
     async fn watch_polling_establishes_a_baseline_and_does_not_replay_old_requests() {
         use crate::config::Watch;
         let mut config = demo_config();
@@ -1856,6 +1932,7 @@ mod tests {
                     sample("2", "Ana Silva", "Please review PR 9", "2026-01-01T12:00:00Z"),
                 ],
                 sends: Arc::new(AtomicUsize::new(0)),
+                quotes: false,
             }),
         );
         let first = service
